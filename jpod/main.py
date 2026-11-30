@@ -1,6 +1,8 @@
 """Find asteroids in FITS images with a selected provider and enrich via Horizons."""
 import argparse
 from pathlib import Path
+from time import time
+import json
 
 import numpy as np
 
@@ -279,7 +281,7 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
         )
     if len(table) == 0:
         print("No small bodies found in this field of view.")
-        return
+        return 0, 0, 0
 
     # 4. Enrich candidates with Horizons data, then keep the image-overlapping
     #    objects and measure their projected trail lengths.
@@ -288,8 +290,12 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
         info.start_obs, info.end_obs, info.observatory_code,
         use_cache = not args.no_cache
     )
+    objs_field = len(table)
+
     add_ellipse_image_angle(table, info.wcs)
     table = filter_in_image(table, info)
+    objs_retained = len(table)
+
     compute_trail_length(info, table)
     add_trailing_loss(table, fwhm_pixels, a=0.42, b=0.0)  # detection loss with a PSF-like filter
     if fwhm_pixels is None:
@@ -299,7 +305,7 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
         )
     print(f"\n{len(table)} objects overlap the image.")
     if len(table) == 0:
-        return
+        return objs_field, objs_retained, 0
 
     # 5. Combine positional and magnitude probabilities into the final score.
     add_detection_probability(table, info, v_lim, m_lim, args.sigmav)
@@ -311,7 +317,6 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
     print(f"Expected number of detections: {np.nansum(table['P_det']):.2f}")
     table.sort("P_det", reverse=True) # sort by P_det desc
     survivors = np.asarray(table["detectable"], dtype=bool) #rebuilt after sorting
-
 
     # 6. Render candidate and detection-probability plots.
     plot_field(
@@ -365,7 +370,13 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
         print("\n--- Complete target results ---")
         table[OUTPUT_COLUMNS].pprint_all()
 
+    return objs_field, objs_retained, n_surv
+
 def main():
+
+    time_res = {}
+
+    time_main_in = time()
 
     args = create_parser().parse_args()
 
@@ -400,9 +411,35 @@ def main():
         return
 
     for fits_file in fits_files:
+        time_in_file = time()
         print(f"\nProcessing {fits_file}...")
-        pipeline(fits_file, args, output_dir)
+        objs_field, objs_retained, objs_survived = pipeline(fits_file, args, output_dir)
         print("")
+        time_tot_file = time() - time_in_file
+
+        time_res[fits_file.name] = {
+            "file_time": time_tot_file,
+            "objs_field": objs_field,
+            "objs_retained": objs_retained,
+            "objs_survived": objs_survived,
+        }
+
+    time_main_tot = time() - time_main_in
+
+    time_res = {
+        "main": {
+            "main_time": time_main_tot,
+            "n_files": len(fits_files),
+        },
+        **time_res,
+    }
+
+    json_path = "/media/gbertinelli/wd-gbertine/jvar/rSDSS/dr1/output/"
+    file_name = str(len(fits_files)) + "_timing_results.json"
+
+    with open(json_path + file_name, "w") as f:
+        json.dump(time_res, f, indent=4)
+
 
 if __name__ == "__main__":
     main()
