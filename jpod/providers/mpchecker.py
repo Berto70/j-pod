@@ -47,14 +47,16 @@ class _PreformattedText(HTMLParser):
 
 _MPC_RESULT_ROW = re.compile(
     r"^\s*(?P<number>\(\d+\)\s*)?"
-    r"(?P<name>.+?)\s{2,}"
+    # r"(?P<name>.+?)\s{2,}"
+    r"(?P<name>.+?)\s+" # Allow a single space before the RA fields (as in the comet row)
     r"(?P<ra_h>\d{1,2})\s+(?P<ra_m>\d{1,2})\s+(?P<ra_s>\d+(?:\.\d+)?)\s+"
     r"(?P<dec_d>[+-]\d{1,2})\s+(?P<dec_m>\d{1,2})\s+(?P<dec_s>\d+(?:\.\d+)?)\s+"
     r"(?P<mag>\d+(?:\.\d+)?)\s+"
     r"\S+\s+\S+\s+"
     r"(?P<ra_rate>\d+(?:\.\d+)?[+-])\s+"
     r"(?P<dec_rate>\d+(?:\.\d+)?[+-])\s+"
-    r"\d+\s*o?\b"
+    # r"\d+\s*o?\b"
+    r"(?:\d+\s*[od]?|cmt)\b" # Accept orbit fields such as 93d, or the comet marker cmt
 )
 
 
@@ -231,6 +233,9 @@ def query_mpc_identification(info: ImageInfo, radius):
             timeout=(15, 90),
         )
         response.raise_for_status()
+        # print("MPC status:", response.status_code)
+        # print("MPC content-type:", response.headers.get("Content-Type"))
+        # print("MPC response preview:", response.text[:1500])
 
     table = _mpchecker_table(response.text, epoch)
     print(f"MPC MPChecker found {len(table)} asteroids.", flush=True)
