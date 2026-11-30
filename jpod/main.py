@@ -385,7 +385,15 @@ def main():
     (output_dir / "plots").mkdir(exist_ok=True) # create if not exist
     (output_dir / "tables").mkdir(exist_ok=True)
 
-    fits_files = [fits_dir / args.file] if args.file else sorted(fits_dir.glob("*.fits"))
+    fits_files = (
+        [fits_dir / args.file]
+        if args.file
+        else sorted(
+            path
+            for pattern in ("*.fits", "*.fz")
+            for path in fits_dir.glob(pattern)
+        )
+    )
 
     if not fits_files:
         print(f"No FITS files found in {fits_dir}")
