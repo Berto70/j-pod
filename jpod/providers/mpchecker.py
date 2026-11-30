@@ -13,6 +13,9 @@ from astropy.time import Time
 from ..image_geometry import ImageInfo
 from .schema import make_provider_table
 
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
 
 MPC_CHECKER_FORM_URL = "https://minorplanetcenter.net/cgi-bin/checkmp.cgi"
 MPC_CHECKER_URL = "https://minorplanetcenter.net/cgi-bin/mpcheck.cgi"
@@ -220,6 +223,16 @@ def query_mpc_identification(info: ImageInfo, radius):
         flush=True,
     )
     with requests.Session() as session:
+        retry = Retry(
+            total=3,
+            status_forcelist=(429, 500, 502, 503, 504),
+            allowed_methods=frozenset({"GET", "POST"}),
+            backoff_factor=2,
+            respect_retry_after_header=True,
+            raise_on_status=False,
+        )
+        session.mount("https://", HTTPAdapter(max_retries=retry))
+
         session.headers["User-Agent"] = MPC_CHECKER_USER_AGENT
         form = session.get(MPC_CHECKER_FORM_URL, timeout=(15, 30))
         form.raise_for_status()
