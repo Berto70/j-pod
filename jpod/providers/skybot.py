@@ -5,8 +5,48 @@ import astropy.units as u
 from astropy.time import Time
 from astroquery.imcce import Skybot
 
+from io import BytesIO
+
+from astropy.coordinates import SkyCoord
+from astropy.table import QTable
+
 from .schema import make_provider_table
 
+def _read_skybot_response(response):
+    xml = response.content
+    if b"<vot:VOTABLE" in xml:
+        xml = (
+            xml.replace(b"<vot:", b"<")
+            .replace(b"</vot:", b"</")
+            .replace(b"xmlns:vot=", b"xmlns=")
+        )
+
+    results = QTable.read(BytesIO(xml), format="votable")
+
+    field_names = {
+        "num": "Number",
+        "name": "Name",
+        "ra": "RA",
+        "de": "DEC",
+        "class": "Type",
+        "magV": "V",
+        "errpos": "posunc",
+        "dracosdec": "RA_rate",
+        "ddec": "DEC_rate",
+    }
+    for source, target in field_names.items():
+        if source in results.colnames:
+            results.rename_column(source, target)
+
+    coords = SkyCoord(
+        ra=results["RA"],
+        dec=results["DEC"],
+        unit=(u.hourangle, u.deg),
+        frame="icrs",
+    )
+    results.replace_column("RA", coords.ra)
+    results.replace_column("DEC", coords.dec)
+    return results
 
 def _split_type(values):
     standalone_classes = {
@@ -53,23 +93,22 @@ def _rate_column(table):
 def query_skybot(field, radius, epoch, observatory_code):
     """Query asteroids and comets and normalize them to the shared schema."""
     epoch = Time(epoch).utc
-    results = Skybot.cone_search(
-        field,
-        u.Quantity(radius).to(u.arcsec),
-        epoch,
-        location=observatory_code,
-        # MPChecker reports minor planets, so include asteroids and comets only.
-        find_planets=False,
-        find_asteroids=True,
-        find_comets=True,
-        # SkyBoT's default is 120 arcsec; zero disables this positional-error cut.
-        position_error=0 * u.arcsec,
+    response = Skybot.cone_search_async(
+    field,
+    u.Quantity(radius).to(u.arcsec),
+    epoch,
+    location=observatory_code,
+    find_planets=False,
+    find_asteroids=True,
+    find_comets=True,
+    position_error=0 * u.arcsec,
     )
+    results = _read_skybot_response(response)
     classes, subclasses = _split_type(
         results["Type"] if "Type" in results.colnames else [""] * len(results)
     )
     numbers = [
-        "" if np.ma.is_masked(value) or str(value).strip() in {"", "-1"}
+        "" if np.ma.is_masked(value) or str(value).strip() in {"", "-1", "-"}
         else str(value).strip()
         for value in results["Number"]
     ]
