@@ -410,6 +410,10 @@ def main():
         print(f"No FITS files found in {fits_dir}")
         return
 
+    json_path = Path("/media/gbertinelli/wd-gbertine/jvar/rSDSS/dr1/output")
+    file_name = f"{len(fits_files)}_timing_results.json"
+    json_file = json_path / file_name
+
     for fits_file in fits_files:
         time_in_file = time()
         print(f"\nProcessing {fits_file}...")
@@ -423,6 +427,8 @@ def main():
             "objs_retained": objs_retained,
             "objs_survived": objs_survived,
         }
+        with json_file.open("w") as f:
+            json.dump(time_res, f, indent=4)
 
     time_main_tot = time() - time_main_in
 
@@ -434,10 +440,7 @@ def main():
         **time_res,
     }
 
-    json_path = "/media/gbertinelli/wd-gbertine/jvar/rSDSS/dr1/output/"
-    file_name = str(len(fits_files)) + "_timing_results.json"
-
-    with open(json_path + file_name, "w") as f:
+    with json_file.open("w") as f:
         json.dump(time_res, f, indent=4)
 
 
