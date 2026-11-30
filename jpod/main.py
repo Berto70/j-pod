@@ -314,47 +314,48 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
 
 
     # 6. Render candidate and detection-probability plots.
-    plot_field(
-        info,
-        table, 
-        angle_north,
-        angle_east, 
-        magnify=args.magnify,
-        object_class="NEA",
-        survivors=None,
-        show=False,
-        title = None,
-        output_dir=output_dir / "plots",
-        output_file=f"{prefix}_candidates.png" if args.savefig else None,
-        V_lim=m_lim if m_lim is not None else v_lim,
-        P_min=args.pmin
-        )
-    plot_field(
-        info, 
-        table, 
-        angle_north, 
-        angle_east, 
-        magnify=args.magnify, 
-        object_class=None,
-        survivors=survivors, 
-        show=False,
-        title = None,
-        output_dir=output_dir / "plots",
-        output_file=f"{prefix}_survivors.png" if args.savefig else None,
-        V_lim=m_lim if m_lim is not None else v_lim,
-        P_min=args.pmin
-        )
-    if ZOOM_OBJECTS:
-        plot_cutouts(
+    if args.savefig:
+        plot_field(
+            info,
+            table, 
+            angle_north,
+            angle_east, 
+            magnify=args.magnify,
+            object_class="NEA",
+            survivors=None,
+            show=False,
+            title = None,
+            output_dir=output_dir / "plots",
+            output_file=f"{prefix}_candidates.png" if args.savefig else None,
+            V_lim=m_lim if m_lim is not None else v_lim,
+            P_min=args.pmin
+            )
+        plot_field(
             info, 
             table, 
-            ZOOM_OBJECTS, 
-            ZOOM_HALF_SIZE, 
-            output_dir = output_dir / "plots",
-            output_file=f"{prefix}_zoom.png" if args.savefig else None,
-            show=False 
-            )   
-    #plt.show()
+            angle_north, 
+            angle_east, 
+            magnify=args.magnify, 
+            object_class=None,
+            survivors=survivors, 
+            show=False,
+            title = None,
+            output_dir=output_dir / "plots",
+            output_file=f"{prefix}_survivors.png" if args.savefig else None,
+            V_lim=m_lim if m_lim is not None else v_lim,
+            P_min=args.pmin
+            )
+        if ZOOM_OBJECTS:
+            plot_cutouts(
+                info, 
+                table, 
+                ZOOM_OBJECTS, 
+                ZOOM_HALF_SIZE, 
+                output_dir = output_dir / "plots",
+                output_file=f"{prefix}_zoom.png" if args.savefig else None,
+                show=False 
+                )   
+        #plt.show()
 
     # 7. Save only the compact, user-facing result columns to CSV.
     _ensure_pixel_trail_length(info, table)
