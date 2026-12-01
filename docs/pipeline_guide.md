@@ -354,8 +354,8 @@ observatory code, but they are not otherwise identical:
 - SkyBoT receives the exact UTC image-start epoch.
 - The adapter passes `position_error=0 arcsec`, disabling SkyBoT's default
   120-arcsecond positional-error cutoff. This retains poorly constrained
-  objects too; their reported positions can be far from Horizons predictions,
-  so inspect `posunc` and the Horizons uncertainty ellipse when comparing them.
+  objects too; their reported positions can be far from local orbit
+  predictions, so inspect `posunc` and the propagated uncertainty ellipse.
 - SkyBoT provides positional uncertainty and object type information when
   available. Its uncertainty can be extremely large for poorly constrained
   objects; disabling the cutoff is not a claim that those predictions are
@@ -369,8 +369,8 @@ queries use the same approximately `1.067 deg` search radius. SkyBoT searches
 at `20:45:10 UTC`, while MPChecker's centiday-rounded search epoch is
 `20:38:24 UTC`, 6 minutes 46 seconds earlier. The two providers' values should
 therefore not be compared as if they were measured at exactly the same instant.
-Horizons is queried at each provider's own epoch so the provider-to-Horizons
-comparison is time-aligned.
+The local orbit is evaluated at the provider epoch as well as the exposure
+start and end.
 
 ## 3. Normalize provider results
 
@@ -389,33 +389,43 @@ Both adapters return an Astropy table following `providers/schema.py`:
 - `provider` and `provider_epoch` identify the source and the epoch associated
   with its reported position/rates.
 
-The selected provider's `Name` and `Number` are retained for resolving each
-candidate in Horizons.
+The selected provider's `Name` and `Number` are matched against normalized
+designations in the local orbit catalog. Numbered and provisional
+designations are supported; a provisional name beginning with a year is not
+mistaken for an asteroid number.
 
-## 4. Enrich candidates with JPL Horizons
+## 4. Propagate local catalog orbits
 
-`enrich_with_horizons` in `horizons.py` queries Horizons using candidate names
-or numbers. It asks for the provider's discovery epoch plus the exposure start
-and end epochs. Querying the discovery epoch allows the provider's coordinates
-and rates to be compared with Horizons at the same time, even when MPChecker's
-rounded epoch differs from the image start. The start and end epochs supply
-the track used by the image pipeline.
+Matched objects are loaded from the fixed catalog
+`jpod/propagator/unified_catalog.parquet`; the application does not expose a
+catalog-path option. Each catalog state is interpreted as heliocentric
+ecliptic-J2000 Cartesian
+coordinates at its own TDT/TT epoch. Objects with a shared catalog epoch are
+integrated together with REBOUND's IAS15 integrator. The Sun, eight planets,
+and Moon are initialized from Astropy's DE440s ephemeris. The sixteen massive
+asteroid perturbers are initialized from JPL's SB441-N16 kernel: Ceres, Pallas,
+Juno, Vesta, Iris, Hygiea, Eunomia, Psyche, Euphrosyne, Europa, Cybele, Sylvia,
+Thisbe, Camilla, Davida, and Interamnia. Their JPL mass parameters are used in
+the integration. Astropy downloads and caches DE440s on first use; the
+616 MB asteroid kernel must be downloaded separately to
+`jpod/propagator/data/sb441-n16.bsp` (see the README). Observatory topocentric
+coordinates come from the MPC observatory-code registry shipped with J-POD.
 
-Horizons rates are converted into the shared convention of
-`RA_cosdec_rate`, `DEC_rate`, and `sky_speed` in arcseconds per hour. The
-Horizons comparison values remain in separate in-memory columns. The final
-working columns `RA`, `DEC`, `RA_end`, `DEC_end`, and the rate columns use the
-Horizons track when Horizons supplies a complete track and both rate
-components. Otherwise, they retain the provider position/rates, and the end
-position is projected from the provider rates.
+For each match, the propagator computes the provider-epoch comparison position,
+the exposure-start position and rates, the exposure-end position, and (when
+the catalog contains covariance) the 3-sigma sky uncertainty ellipse. Rates
+use the shared `RA_cosdec_rate`, `DEC_rate`, and `sky_speed` convention in
+arcseconds per hour. Sky positions use light-time and stellar-aberration-
+corrected apparent ICRF directions, and the uncertainty ellipse is projected
+onto that apparent sky plane. The original provider values are retained in
+separate in-memory columns.
 
-The `source` column says which source supplied the final working position and
-rates: either the provider's name (for example, `SkyBoT` or `MPC MPChecker`) or
-`JPL Horizons`. The original provider position, rate, apparent magnitude, and
-uncertainty are retained separately in memory for comparisons. Horizons
-position/rate comparison values are at the provider's search epoch; Horizons
-absolute magnitude `H` and uncertainty ellipse values are at exposure start.
-`H` is absolute magnitude, unlike the providers' apparent `V`.
+The `source` column identifies whether the final position and rates came from
+the local orbit catalog or the provider. Unmatched objects keep the provider
+position/rates and have their end position projected from those rates. Objects
+without a usable catalog covariance likewise retain the provider's positional
+uncertainty as the circular fallback during image-overlap filtering. Catalog
+`H` is absolute magnitude, unlike the provider's apparent `V`.
 
 The providers' results can differ for reasons other than epoch: MPChecker
 imposes its `V <= 30` query limit and reports minor planets, while SkyBoT is
@@ -423,16 +433,17 @@ asked for asteroids and comets and returns positional uncertainty and type
 metadata. SkyBoT's disabled uncertainty cutoff may expose very poor orbits.
 Provider names/number formatting and catalog coverage can also differ, so a
 comparison should match normalized designations where possible and keep
-provider-only objects visible.
+provider-only objects visible. Provider-only objects are retained by the local
+pipeline rather than discarded.
 
 ## 5. Project onto the image and filter
 
-`add_ellipse_image_angle` converts the Horizons ellipse orientation to the
+`add_ellipse_image_angle` converts the propagated ellipse orientation to the
 image's pixel-coordinate orientation. `filter_in_image` projects the object's
 start and end positions through the FITS WCS and keeps candidates whose
-position or uncertainty ellipse overlaps the image. When Horizons did not
-provide an ellipse, the positional uncertainty available from the provider is
-used as a circular uncertainty.
+position or uncertainty ellipse overlaps the image. When the local catalog
+does not provide an ellipse, the positional uncertainty available from the
+provider is used as a circular uncertainty.
 
 The pipeline then computes trail length from `sky_speed` and exposure time.
 Because speed is in arcseconds per hour, Astropy handles conversion against
@@ -456,9 +467,8 @@ sorted by `P_det` before plotting and saving.
 The pipeline creates candidate and survivor plots, and optional zoom plots.
 It then writes the compact CSV selection from `OUTPUT_COLUMNS` in
 `jpod/config.py`. Provider identification fields, epoch details, and
-provider-versus-Horizons comparison columns remain available in the in-memory
-table but are intentionally omitted from the CSV to keep the saved table
-readable.
+provider comparison columns remain available in the in-memory table but are
+intentionally omitted from the CSV to keep the saved table readable.
 
 ## Appendix A. Photometry code walkthrough
 

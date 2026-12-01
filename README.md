@@ -54,6 +54,9 @@ To use the pipeline you can proceed in two ways:
 2. You can run the code wherever you want. Just remember to specify the project/working directory using `-w`/`--workdir` argument. For the other directories, just specify the relative path.
 
 **Note:** The default directory for the FITS files is `./data`. The default directory for the output files is `./output`; if `output` doesn't exist, it will be created automatically.
+The fixed orbit catalog and SB441-N16 kernel remain under the project checkout.
+When running an installed command from elsewhere, use `--workdir` to point to
+that checkout; this locates the fixed data and does not select another catalog.
 
 ### Choose the small-body provider
 The pipeline uses SkyBoT by default. To use MPC MPChecker instead, pass:
@@ -62,9 +65,28 @@ j-pod --provider mpc
 ```
 Both providers'
 positions and tangent-plane rates are normalized to degrees and arcseconds per
-hour, respectively, before Horizons enrichment. Provider values and same-epoch
-Horizons comparison values are retained separately in the in-memory table;
-the saved CSV contains only the compact result columns.
+hour, respectively, before local orbit propagation. The fixed unified orbit
+catalog is `jpod/propagator/unified_catalog.parquet`. Provider objects are
+matched by number or normalized provisional designation. Objects absent from
+the local catalog retain the provider ephemeris.
+
+Matched objects are propagated with REBOUND using DE440s planetary, lunar, and
+observer states plus JPL's SB441-N16 ephemeris for the 16 massive main-belt
+asteroid perturbers. Local sky coordinates use light-time and stellar-
+aberration-corrected apparent ICRF directions. Astropy downloads and caches
+DE440s on first use. The
+616 MB asteroid kernel is ignored by Git and is not downloaded automatically;
+place it at `jpod/propagator/data/sb441-n16.bsp`:
+
+```bash
+mkdir -p jpod/propagator/data
+curl -L https://ssd.jpl.nasa.gov/ftp/eph/small_bodies/asteroids_de441/sb441-n16.bsp \
+  -o jpod/propagator/data/sb441-n16.bsp
+```
+
+Ordinary processing no longer queries JPL Horizons. SkyBoT or MPChecker is
+still queried for discovery. The saved CSV contains only the compact result
+columns.
 See the [pipeline guide](./docs/pipeline_guide.md) for the processing sequence,
 observatory-code selection, provider behavior, and output columns.
 

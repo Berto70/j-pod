@@ -1,49 +1,137 @@
+"""Load the local orbit catalog and match provider designations."""
+
 import re
-import numpy as np
+from functools import lru_cache
+from pathlib import Path
+
 import pandas as pd
 
 
-class AsteroidDatabase:
+DEFAULT_CATALOG_PATH = Path(__file__).with_name("unified_catalog.parquet")
 
-    def __init__(self, csv_path):
-        # Carica solo le colonne necessarie per risparmiare RAM su 800k righe
-        cols = ["designation", "epoch_mjd_tdt", "H", "x", "y", "z", "vx", "vy", "vz"] + [
-            f"cov_cart_{i}{j}" for i in range(1, 7) for j in range(i, 7)
-        ]
-        self.df = pd.read_csv(csv_path, usecols=cols)
-        # Indicizza per designation come stringa per lookup O(1)
-        self.df["designation"] = self.df["designation"].astype(str).str.strip()
-        self.df.set_index("designation", inplace=True)
+CATALOG_COLUMNS = [
+    "designation",
+    "epoch_mjd_tdt",
+    "H",
+    "x",
+    "y",
+    "z",
+    "vx",
+    "vy",
+    "vz",
+] + [f"cov_cart_{i}{j}" for i in range(1, 7) for j in range(i, 7)]
+
+
+def _clean_text(value) -> str:
+    if value is None or pd.isna(value):
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() in {"", "-", "--", "nan", "none"} else text
+
+
+_FLOAT_INT_RE = re.compile(r"(\d+)\.0+")
+
+def normalize_designation(value) -> str:
+    """Normalize spaces and punctuation used around MPC designations."""
+
+    text = re.sub(r"[\s'()]", "", _clean_text(value)).upper()
+    # Example: "671.0" -> "671" (numbers saved as float), without touching other things like "2021 AB1"
+    m = _FLOAT_INT_RE.fullmatch(text)
+    return m.group(1) if m else text
+
+def _candidate_designation(number, name, catalog_index) -> str | None:
+    number_text = _clean_text(number)
+    if re.fullmatch(r"\d+(?:\.0+)?", number_text):
+        candidate = number_text.split(".", 1)[0]
+        if candidate in catalog_index:
+            return candidate
+
+    name_text = _clean_text(name)
+    candidate = normalize_designation(name_text)
+    if candidate in catalog_index:
+        return candidate
+
+    if re.fullmatch(r"\d{4}\s+[A-Z]{1,2}\d*[A-Z]?", name_text, re.IGNORECASE):
+        return None
+
+    match = re.match(r"^\(?\s*(\d+)\s*\)?(?=\s|$)", name_text)
+    if match and match.group(1) in catalog_index:
+        return match.group(1)
+    return None
+
+
+class AsteroidDatabase:
+    def __init__(self, project_root: str | Path | None = None):
+        # The catalog filename is fixed; a checkout root only locates that file.
+        path = DEFAULT_CATALOG_PATH
+        if project_root is not None:
+            checkout_catalog = (
+                Path(project_root)
+                / "jpod"
+                / "propagator"
+                / "unified_catalog.parquet"
+            )
+            if checkout_catalog.is_file():
+                path = checkout_catalog
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"Fixed orbit catalog not found: {path}. Run from the project "
+                "checkout or use --workdir to point to its root."
+            )
+
+        if path.suffix.lower() == ".parquet":
+            self.df = pd.read_parquet(path, columns=CATALOG_COLUMNS)
+        elif path.suffix.lower() == ".csv":
+            self.df = pd.read_csv(path, usecols=CATALOG_COLUMNS)
+        else:
+            raise ValueError(
+                f"Unsupported orbit catalog format {path.suffix!r}; "
+                "expected .parquet or .csv"
+            )
+       
+        self.df["designation"] = (
+            self.df["designation"].astype(str)
+            .str.replace(r"[\s'()]", "", regex=True)
+            .str.upper()
+            )
+        duplicate_mask = self.df["designation"].duplicated(keep=False)
+        
+        if duplicate_mask.any():
+            duplicates = self.df.loc[duplicate_mask, "designation"].unique()
+            #################
+            dups = self.df[duplicate_mask].sort_values("designation")
+            print(dups[["designation", "epoch_mjd_tdt", "H"]].head(20))
+            #############
+            raise ValueError(
+                f"Orbit catalog has {len(duplicates)} duplicate normalized "
+                "designations"
+            )
+        self.df.set_index("designation", inplace=True, verify_integrity=True)
 
     def match_from_skybot(self, skybot_table):
-        """
-        Prende la tabella di output di query_skybot() e restituisce il sottoinsieme
-        del database matchato (solo asteroidi numerati presenti nel CSV).
-        """
-        matched_ids = []
-        skybot_mapping = {}  # Mappa designation_db -> riga skybot
+        """Return matched orbit rows and their source indices in a provider table."""
+        skybot_mapping: dict[str, list[int]] = {}
+        unmatched = []
+        for row_index, row in enumerate(skybot_table):
+            candidate = _candidate_designation(
+                row["Number"], row["Name"], self.df.index
+            )
+            if candidate is not None:
+                skybot_mapping.setdefault(candidate, []).append(row_index)
+            else:
+                unmatched.append((row["Number"], row["Name"]))
+        print(f"Unmatched ({len(unmatched)})")
+        for num, name in unmatched:
+            print(f"  Number={num!r} Name={name!r}")
 
-        for row in skybot_table:
-            num = str(row["Number"]).strip()
-            name = str(row["Name"]).strip()
+        if not skybot_mapping:
+            return pd.DataFrame(columns=self.df.columns), {}
 
-            # 1. Se SkyBoT ha già estratto il numero (es. '433')
-            candidate = num if num.isdigit() else None
-
-            # 2. Altrimenti cerca un numero tra parentesi o all'inizio del nome: es. '(433) Eros' -> '433'
-            if candidate is None:
-                m = re.match(r"^\(?(\d+)\)?\b", name)
-                if m:
-                    candidate = m.group(1)
-
-            # 3. Se è una designazione provvisoria (es. '2024 YR4'), candidate resta None
-            if candidate and candidate in self.df.index:
-                matched_ids.append(candidate)
-                skybot_mapping[candidate] = row
-
-        if not matched_ids:
-            return pd.DataFrame(), {}
-
-        # Estrazione istantanea delle sole righe trovate
-        matched_df = self.df.loc[matched_ids].copy()
+        matched_df = self.df.loc[list(skybot_mapping)].copy()
         return matched_df, skybot_mapping
+
+
+@lru_cache(maxsize=1)
+def get_asteroid_database(project_root: str | Path | None = None):
+    """Load the catalog once per process, even when multiple images are run."""
+    return AsteroidDatabase(project_root)
