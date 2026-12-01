@@ -1,12 +1,17 @@
 """Find asteroids in FITS images with a selected provider and enrich via Horizons."""
 import argparse
+import sys
+from datetime import datetime, timezone
 from pathlib import Path
-from time import time
-import json
-
+ 
 import numpy as np
+from astropy.time import Time
 
+import time
+import json
+ 
 from . import __version__
+from .errors_log import ErrorsLog
 from .horizons import enrich_with_horizons, set_cache_db
 from .image_geometry import (
     add_ellipse_image_angle,
@@ -18,7 +23,12 @@ from .image_geometry import (
     search_radius,
     compute_trail_length,
 )
-from .providers import query_mpc_identification, query_skybot
+from .providers import (
+    PROVIDER_ERRORS,
+    ProviderQueryError,
+    query_mpc_identification,
+    query_skybot,
+)
 from .plotting import plot_field, plot_cutouts
 from .detection import add_detection_probability
 from .trailing_loss import add_trailing_loss
@@ -262,23 +272,37 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
     print()
 
     # 3. Discover small bodies; both adapters return the shared provider schema.
+    #    A provider failure (HTTP error, timeout, unparsable response) is
+    #    re-raised as ProviderQueryError so main() can log this image and move
+    #    on; nothing has been written to disk for this image at this point.
     radius = search_radius(info, MARGIN)
-    if args.provider == "mpc":
-        print(
-            f"Querying MPC MPChecker for minor planets in the image field "
-            f"in a radius of {radius}...",
-            flush=True,
-        )
-        table = query_mpc_identification(info, radius)
-    else:
-        print(
-            f"Querying SkyBoT for small bodies in the image field "
-            f"in a radius of {radius}...",
-            flush=True,
-        )
-        table = query_skybot(
-            info.center, radius, info.start_obs, info.observatory_code
-        )
+    provider_name = "MPC MPChecker" if args.provider == "mpc" else "SkyBoT"
+    query = {
+        "obs_code": info.observatory_code,
+        "epoch_utc": Time(info.start_obs).utc.isot,
+        "ra_deg": f"{info.center.ra.deg:.5f}",
+        "dec_deg": f"{info.center.dec.deg:+.5f}",
+        "radius": f"{radius}",
+    }
+    try:
+        if args.provider == "mpc":
+            print(
+                f"Querying MPC MPChecker for minor planets in the image field "
+                f"in a radius of {radius}...",
+                flush=True,
+            )
+            table = query_mpc_identification(info, radius)
+        else:
+            print(
+                f"Querying SkyBoT for small bodies in the image field "
+                f"in a radius of {radius}...",
+                flush=True,
+            )
+            table = query_skybot(
+                info.center, radius, info.start_obs, info.observatory_code
+            )
+    except PROVIDER_ERRORS as exc:
+        raise ProviderQueryError(provider_name, exc, query) from exc
     if len(table) == 0:
         print("No small bodies found in this field of view.")
         return 0, 0, 0
@@ -317,6 +341,7 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
     print(f"Expected number of detections: {np.nansum(table['P_det']):.2f}")
     table.sort("P_det", reverse=True) # sort by P_det desc
     survivors = np.asarray(table["detectable"], dtype=bool) #rebuilt after sorting
+
 
     # 6. Render candidate and detection-probability plots.
     if args.savefig:
@@ -415,10 +440,31 @@ def main():
     file_name = f"{len(fits_files)}_timing_results.json"
     json_file = json_path / file_name
 
+    run_started = datetime.now(timezone.utc)
+    errors_log = ErrorsLog(
+        output_dir / f"failed_images_{run_started:%Y%m%dT%H%M%SZ}.txt",
+        header_lines=[
+            f"j-pod {__version__}",
+            f"run started (UTC): {run_started.isoformat(timespec='seconds')}",
+            f"command: {' '.join(sys.argv)}",
+            f"provider: {args.provider}",
+        ],
+    )
+
     for fits_file in fits_files:
         time_in_file = time()
         print(f"\nProcessing {fits_file}...")
-        objs_field, objs_retained, objs_survived = pipeline(fits_file, args, output_dir)
+        try:
+            objs_field, objs_retained, objs_survived = pipeline(
+                fits_file, args, output_dir
+            )
+        except ProviderQueryError as exc:
+            errors_log.record(fits_file, exc)
+            print(
+                f"\nERROR: {exc}\n"
+                f"Skipping {Path(fits_file).name}; logged in {errors_log.path}",
+                flush=True,
+            )
         print("")
         time_tot_file = time() - time_in_file
 
@@ -444,6 +490,12 @@ def main():
     with json_file.open("w") as f:
         json.dump(time_res, f, indent=4)
 
+    if errors_log.n_failures:
+        print(
+            f"{errors_log.n_failures} of {len(fits_files)} images failed at the "
+            f"provider query and have NO results. See {errors_log.path}"
+        )
+        sys.exit(1)  # non-zero exit status so scripts notice the partial run
 
 if __name__ == "__main__":
     main()
