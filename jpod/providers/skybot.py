@@ -11,9 +11,58 @@ from astropy.coordinates import SkyCoord
 from astropy.table import QTable
 
 from .schema import make_provider_table
+from .errors import ProviderResponseError
+
+from xml.etree import ElementTree as ET
 
 def _read_skybot_response(response):
     xml = response.content
+    status = getattr(response, "status_code", None)
+    content_type = getattr(response, "headers", {}).get("Content-Type", "unknown")
+    excerpt = xml[:500].decode("utf-8", errors="replace").replace("\n", " ")
+
+    def response_details():
+        return (
+            f"HTTP status={status!r}, content-type={content_type!r}, "
+            f"body excerpt={excerpt!r}"
+        )
+
+    if status is not None and status >= 400:
+        raise RuntimeError(f"SkyBoT HTTP error: {response_details()}")
+
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise RuntimeError(
+            f"SkyBoT returned malformed or non-XML content: {response_details()}"
+        ) from exc
+
+    def local_name(element):
+        return element.tag.rsplit("}", 1)[-1].upper()
+
+    elements = list(root.iter())
+    query_status = next(
+        (
+            element
+            for element in elements
+            if local_name(element) == "INFO"
+            and element.attrib.get("name", "").upper() == "QUERY_STATUS"
+        ),
+        None,
+    )
+
+    if query_status is not None and query_status.attrib.get("value", "").upper() == "ERROR":
+        message = " ".join("".join(query_status.itertext()).split())
+        raise ProviderResponseError(
+            f"SkyBoT reported QUERY_STATUS=ERROR: {message!r}; "
+            f"{response_details()}"
+        )
+
+    if not any(local_name(element) == "TABLE" for element in elements):
+        raise RuntimeError(
+            f"SkyBoT response contains no VOTable TABLE element: {response_details()}"
+        )
+
     if b"<vot:VOTABLE" in xml:
         xml = (
             xml.replace(b"<vot:", b"<")
