@@ -427,10 +427,6 @@ def main():
         print(f"No FITS files found in {fits_dir}")
         return
 
-    json_path = Path("/media/gbertinelli/wd-gbertine/jvar/rSDSS/dr1/output")
-    file_name = f"{len(fits_files)}_timing_results.json"
-    json_file = json_path / file_name
-
     run_started = datetime.now(timezone.utc)
     errors_log = ErrorsLog(
         output_dir / f"failed_images_{run_started:%Y%m%dT%H%M%SZ}.txt",
@@ -445,7 +441,7 @@ def main():
     for fits_file in fits_files:
         print(f"\nProcessing {fits_file}...")
         try:
-            objs_field, objs_retained, objs_survived = pipeline(
+            pipeline(
                 fits_file, args, output_dir
             )
         except ProviderQueryError as exc:
@@ -456,29 +452,6 @@ def main():
                 flush=True,
             )
         print("")
-        time_tot_file = time() - time_in_file
-
-        time_res[fits_file.name] = {
-            "file_time": time_tot_file,
-            "objs_field": objs_field,
-            "objs_retained": objs_retained,
-            "objs_survived": objs_survived,
-        }
-        with json_file.open("w") as f:
-            json.dump(time_res, f, indent=4)
-
-    time_main_tot = time() - time_main_in
-
-    time_res = {
-        "main": {
-            "main_time": time_main_tot,
-            "n_files": len(fits_files),
-        },
-        **time_res,
-    }
-
-    with json_file.open("w") as f:
-        json.dump(time_res, f, indent=4)
 
     if errors_log.n_failures:
         print(
