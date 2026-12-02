@@ -3,6 +3,7 @@
 from pathlib import Path
 import os
 from concurrent.futures import ProcessPoolExecutor
+import atexit
 
 import numpy as np
 import rebound
@@ -29,6 +30,8 @@ _COVARIANCE_COLUMNS = [
 ]
 LOCAL_ORBIT_SOURCE = "Local orbit catalog"
 
+_POOL = None  # Global process pool for parallel propagation; initialized on first use.
+_POOL_WORKERS = None  # Number of workers in the global process pool; initialized on first use.
 
 def _covariance_from_row(row):
     # Catalog stores the 21 upper-triangle elements of a symmetric 6x6 matrix.
@@ -273,17 +276,33 @@ def propagate(matched_df, epochs, location, project_root=None):
         }
     return results
 
+def _get_pool(n_workers):
+    global _POOL, _POOL_WORKERS
+    if _POOL is None or _POOL_WORKERS != n_workers:
+        if _POOL is not None:
+            _POOL.shutdown(wait=True)
+        _POOL = ProcessPoolExecutor(max_workers=n_workers)
+        _POOL_WORKERS = n_workers
+    return _POOL
+
+def _close_pool():
+    if _POOL is not None:
+        _POOL.shutdown(wait=True)
+
+atexit.register(_close_pool)
+
 
 def propagate_parallel(matched_df, epochs, location, project_root=None, n_workers=None):
     n_workers = n_workers or max(1, (os.cpu_count() or 2)-1)
     if n_workers == 1 or len(matched_df) < 2 * n_workers:
         return propagate(matched_df, epochs, location, project_root)
+    n_chuncks = 3 * n_workers
     chuncks = [matched_df.iloc[i::n_workers] for i in range(n_workers)]
+    pool = _get_pool(n_workers)
+    futures = [pool.submit(propagate,c, epochs, location, project_root) for c in chuncks]
     results = {}
-    with ProcessPoolExecutor(max_workers=n_workers) as pool:
-        futures = [pool.submit(propagate,c, epochs, location, project_root) for c in chuncks]
-        for f in futures:
-            results.update(f.result())
+    for f in futures:
+        results.update(f.result())
     return results
 
 def enrich_with_local_orbits(
