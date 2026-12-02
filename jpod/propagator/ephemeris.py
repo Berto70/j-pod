@@ -6,10 +6,7 @@ from pathlib import Path
 import astropy.units as u
 import numpy as np
 from astropy.coordinates import (
-    BarycentricMeanEcliptic,
     EarthLocation,
-    ICRS,
-    SkyCoord,
     get_body_barycentric_posvel,
     solar_system_ephemeris,
 )
@@ -36,22 +33,13 @@ ASTEROID_PERTURBER_KERNEL_URL = (
 
 def _ecliptic_to_icrs_matrix():
     # Transform the three ecliptic Cartesian axes; they become matrix columns.
-    basis = np.eye(3)
-    # Fix the ecliptic frame at J2000 so catalog and kernel states share axes.
-    ecliptic = BarycentricMeanEcliptic(equinox=Time("J2000"))
-    coordinates = SkyCoord(
-        x=basis[:, 0] * u.au,
-        y=basis[:, 1] * u.au,
-        z=basis[:, 2] * u.au,
-        representation_type="cartesian",
-        frame=ecliptic,
-    )
-    return coordinates.transform_to(ICRS()).cartesian.xyz.to_value(u.au)
-
-
-# Use the transpose for the inverse rotation because these axes are orthonormal.
+    eps = np.radians(84381.448 / 3600.0)  # IAU 1976 obliquity
+    c, s = np.cos(eps), np.sin(eps)
+    return np.array([[1.0, 0.0, 0.0],
+                    [0.0, c, -s],
+                    [0.0, s, c]])
 R_ECL2ICRS = _ecliptic_to_icrs_matrix()
-R_ICRS2ECL = R_ECL2ICRS.T
+R_ICRS2ECL = R_ECL2ICRS.T  # Use the transpose for the inverse rotation because these axes are orthonormal.
 
 PLANET_NAMES = (
     "mercury",
@@ -72,10 +60,13 @@ PLANET_GM_KM3_S2 = {
     "earth": 398600.43550702266,
     "moon": 4902.8001184575496,
     "mars": 42828.37362069909,
-    "jupiter": 126686531.9003704,
-    "saturn": 37931206.23436167,
-    "uranus": 5793951.256527211,
-    "neptune": 6835103.145462294,
+    
+    # Jupiter, Saturn, Uranus and Neptune: GM of the entire system
+    # (planet + satellites), from gm_de440.tpc
+    "jupiter": 126712764.1,
+    "saturn": 37940584.8418,
+    "uranus": 5794556.4,
+    "neptune": 6836527.1005803989,
 }
 
 # JPL gm_Horizons.pck values for the SB441-N16 asteroid perturbers.
@@ -228,39 +219,21 @@ def get_observer_state_ecliptic(epoch_tt, location_code):
 
 
 def get_observer_velocity_barycentric_icrs(epoch_tt, location_code):
-    """Return the observer's barycentric ICRS velocity in AU/year."""
+    """Return the observer's barycentric ICRS velocity in AU/year.
+
+    No longer used for the sky position (stellar aberration is not applied);
+    kept so that existing callers keep working.
+    """
     epoch_tt = Time(epoch_tt).tt
     with solar_system_ephemeris.set("de440s"):
-        # Aberration depends on the observer's velocity relative to the SSB.
         _, earth_v = get_body_barycentric_posvel("earth", epoch_tt)
 
     velocity = earth_v.xyz.to_value(u.au / u.yr)
     location = _observatory_location(location_code)
     if location is not None:
-        # A ground site also has Earth's rotational velocity in GCRS axes.
         gcrs = location.get_gcrs(obstime=epoch_tt)
         velocity += gcrs.velocity.d_xyz.to_value(u.au / u.yr)
     return velocity
-
-
-def _stellar_aberration(direction_icrs, beta):
-    # beta is the barycentric observer velocity divided by the speed of light.
-    beta_squared = float(np.dot(beta, beta))
-    gamma = 1.0 / np.sqrt(1.0 - beta_squared)
-    # This stable identity equals (gamma - 1) / |beta|**2.
-    gamma_minus_one_over_beta_squared = gamma**2 / (gamma + 1.0)
-    beta_dot_direction = float(np.dot(beta, direction_icrs))
-    # Lorentz-transform the incoming ray into the observer's instantaneous frame.
-    scale = gamma + gamma_minus_one_over_beta_squared * beta_dot_direction
-    denominator = gamma * (1.0 + beta_dot_direction)
-    numerator = direction_icrs + scale * beta
-    apparent_direction = numerator / denominator
-    # The Jacobian propagates angular rates and positional covariance through
-    # the same aberration transform (with the observer velocity held fixed).
-    jacobian = (
-        np.eye(3) + gamma_minus_one_over_beta_squared * np.outer(beta, beta)
-    ) / denominator - np.outer(numerator, gamma * beta) / denominator**2
-    return apparent_direction, jacobian
 
 
 def compute_sky_observables(
@@ -269,20 +242,21 @@ def compute_sky_observables(
     P_cart_ecl,
     r_obs_ecl,
     v_obs_ecl,
-    v_obs_bary_icrs,
+    v_obs_bary_icrs=None,
     compute_ellipse=True,
 ):
-    """Calculate apparent ICRS positions, rates, and a 3-sigma sky ellipse.
+    """Calculate astrometric ICRS positions, rates, and a 3-sigma sky ellipse.
 
-    Target and heliocentric observer states are ecliptic J2000 in AU/AU-year;
-    the separate barycentric observer velocity is ICRS in AU/year for aberration.
+    Positions are astrometric: light-time corrected, WITHOUT stellar
+    aberration (same convention as JPL Horizons quantity 1 and SkyBoT/MPC).
+    Target and heliocentric observer states are ecliptic J2000 in AU/AU-year.
+    ``v_obs_bary_icrs`` is accepted for backward compatibility and ignored.
     """
     # Normalize inputs to plain arrays before applying frame matrices and derivatives.
     r_ast_ecl = np.asarray(r_ast_ecl, dtype=float)
     v_ast_ecl = np.asarray(v_ast_ecl, dtype=float)
     r_obs_ecl = np.asarray(r_obs_ecl, dtype=float)
     v_obs_ecl = np.asarray(v_obs_ecl, dtype=float)
-    v_obs_bary_icrs = np.asarray(v_obs_bary_icrs, dtype=float)
 
     # Solve the one-way light time by repeatedly updating the retarded range.
     tau_yr = 0.0
@@ -295,7 +269,7 @@ def compute_sky_observables(
 
     rho_ecl = r_ast_ecl - v_ast_ecl * tau_yr - r_obs_ecl
     delta = np.linalg.norm(rho_ecl)
-    # The line of sight starts as an astrometric, light-time-corrected vector.
+    # The line of sight is the astrometric, light-time-corrected vector.
     rho_icrs = R_ECL2ICRS @ rho_ecl
 
     direction = rho_ecl / delta
@@ -314,24 +288,18 @@ def compute_sky_observables(
         drho_icrs
         - direction_icrs * np.dot(direction_icrs, drho_icrs)
     ) / delta
-    # Apply stellar aberration to the direction and its angular derivative.
-    beta = v_obs_bary_icrs / C_AU_PER_YR
-    apparent_direction, aberration_jacobian = _stellar_aberration(
-        direction_icrs, beta
-    )
-    apparent_direction_rate = aberration_jacobian @ direction_rate_icrs
 
-    rx, ry, rz = apparent_direction
+    rx, ry, rz = direction_icrs
     r_xy = np.hypot(rx, ry)
     if r_xy <= np.finfo(float).eps:
-        raise ValueError("Apparent rates are singular at the celestial pole")
+        raise ValueError("Rates are singular at the celestial pole")
 
-    # Convert the apparent unit direction to ICRS right ascension and declination.
+    # Convert the unit direction to ICRS right ascension and declination.
     ra_deg = np.degrees(np.mod(np.arctan2(ry, rx), 2.0 * np.pi))
     dec_deg = np.degrees(np.arctan2(rz, r_xy))
     ra_rad = np.arctan2(ry, rx)
     dec_rad = np.arctan2(rz, r_xy)
-    # East and north are orthogonal unit vectors in the apparent tangent plane.
+    # East and north are orthogonal unit vectors in the tangent plane.
     east = np.array([-np.sin(ra_rad), np.cos(ra_rad), 0.0])
     north = np.array(
         [
@@ -342,10 +310,10 @@ def compute_sky_observables(
     )
     # The RA component is d(RA)*cos(DEC), matching provider/output convention.
     ra_cosdec_rate = (
-        np.dot(east, apparent_direction_rate) * RAD2ARCSEC / YR_TO_HOUR
+        np.dot(east, direction_rate_icrs) * RAD2ARCSEC / YR_TO_HOUR
     )
     dec_rate = (
-        np.dot(north, apparent_direction_rate) * RAD2ARCSEC / YR_TO_HOUR
+        np.dot(north, direction_rate_icrs) * RAD2ARCSEC / YR_TO_HOUR
     )
 
     out = {
@@ -366,15 +334,11 @@ def compute_sky_observables(
         P_rr_icrs = (
             R_ECL2ICRS @ P_cart_ecl[:3, :3] @ R_ECL2ICRS.T
         )
-        # Map state-position errors through normalization, aberration, then sky angles.
+        # Map state-position errors through normalization, then onto sky angles.
         position_projection = (
             np.eye(3) - np.outer(direction_icrs, direction_icrs)
         ) / delta
-        H = (
-            np.vstack((east, north))
-            @ aberration_jacobian
-            @ position_projection
-        )
+        H = np.vstack((east, north)) @ position_projection
         P_sky = (H @ P_rr_icrs @ H.T) * RAD2ARCSEC**2
         P_sky = (P_sky + P_sky.T) / 2.0
         # Eigenvectors give the major/minor axes and their tangent-plane angles.

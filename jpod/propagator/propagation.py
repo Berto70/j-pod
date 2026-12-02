@@ -101,7 +101,7 @@ def _new_simulation(epoch_tt, orbit_group, project_root=None):
             vy=velocity[1],
             vz=velocity[2],
         )
-
+    sim.N_active = sim.N  # All massive bodies are active; test particles are added below.
     asteroid_indices = {}
     covariances = {}
     # The catalog asteroids are massless test particles: they feel the system,
@@ -296,10 +296,10 @@ def propagate_parallel(matched_df, epochs, location, project_root=None, n_worker
     n_workers = n_workers or max(1, (os.cpu_count() or 2)-1)
     if n_workers == 1 or len(matched_df) < 2 * n_workers:
         return propagate(matched_df, epochs, location, project_root)
-    n_chuncks = 3 * n_workers
-    chuncks = [matched_df.iloc[i::n_workers] for i in range(n_workers)]
+    n_chunks = 3 * n_workers
+    chunks = [matched_df.iloc[i::n_chunks] for i in range(n_chunks)]
     pool = _get_pool(n_workers)
-    futures = [pool.submit(propagate,c, epochs, location, project_root) for c in chuncks]
+    futures = [pool.submit(propagate,c, epochs, location, project_root) for c in chunks]
     results = {}
     for f in futures:
         results.update(f.result())
