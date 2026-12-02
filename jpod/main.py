@@ -1,4 +1,4 @@
-"""Find asteroids in FITS images with a selected provider and enrich via Horizons."""
+"""Find asteroids in FITS images and enrich them with local orbit propagation."""
 import argparse
 import sys
 from datetime import datetime, timezone
@@ -12,7 +12,6 @@ import json
  
 from . import __version__
 from .errors_log import ErrorsLog
-from .horizons import enrich_with_horizons, set_cache_db
 from .image_geometry import (
     add_ellipse_image_angle,
     filter_in_image,
@@ -47,6 +46,7 @@ from .photometric_calibration import (
     is_v_filter,
 )
 from .image_analysis import measure_image
+from .propagator.propagation import enrich_with_local_orbits
 
 ZOOM_OBJECTS = ["2002 LE46", "2001 QY177","2020 UL3"]
 
@@ -65,8 +65,12 @@ def _ensure_pixel_trail_length(info, table):
         compute_trail_length(info, table)
 
 
-def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
-
+def pipeline(
+    fits_file: str,
+    args: argparse.Namespace,
+    output_dir: Path,
+    project_root: Path | None = None,
+):
     prefix = Path(fits_file).stem
     # 1. Load the FITS image and resolve its WCS, observatory code, and times
     #    before making any provider requests.
@@ -226,12 +230,13 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
         print("No small bodies found in this field of view.")
         return
 
-    # 4. Enrich candidates with Horizons data, then keep the image-overlapping
-    #    objects and measure their projected trail lengths.
-    table = enrich_with_horizons(
+    # 4. Propagate local catalog orbits, then keep image-overlapping objects.
+    table = enrich_with_local_orbits(
         table,
-        info.start_obs, info.end_obs, info.observatory_code,
-        use_cache = not args.no_cache
+        info.start_obs,
+        info.end_obs,
+        info.observatory_code,
+        project_root=project_root,
     )
     add_ellipse_image_angle(table, info.wcs)
     table = filter_in_image(table, info)
@@ -312,18 +317,30 @@ def pipeline(fits_file: str, args: argparse.Namespace, output_dir: Path):
         print("\n--- Complete target results ---")
         table[OUTPUT_COLUMNS].pprint_all()
 
+def _resolve_project_root(workdir: Path) -> Path | None:
+    """Find the checkout containing the fixed local orbit data."""
+    candidates = (
+        workdir,
+        Path.cwd(),
+        Path(__file__).resolve().parents[1],
+    )
+    checked = set()
+    for candidate in candidates:
+        root = candidate.resolve()
+        if root in checked:
+            continue
+        checked.add(root)
+        if (root / "jpod" / "propagator" / "unified_catalog.parquet").is_file():
+            return root
+    return None
+
+
 def main():
 
     args = create_parser().parse_args()
 
     workdir = args.workdir.resolve() if args.workdir else Path.cwd()
-
-    if args.cache_dir is not None:
-        cache_db = resolve_path(args.cache_dir, workdir)
-    else:
-        (workdir / "database").mkdir(exist_ok=True) # create if not exist
-        cache_db = workdir / "database/jpl_horizons_cache.db"
-    set_cache_db(cache_db)
+    project_root = _resolve_project_root(workdir)
 
     fits_dir = resolve_path(args.dir, workdir, default_subdir="data")
     output_dir = resolve_path(args.output_dir, workdir, default_subdir="output")
@@ -361,7 +378,7 @@ def main():
         print(f"\nProcessing {fits_file}...")
         try:
             pipeline(
-                fits_file, args, output_dir
+                fits_file, args, output_dir, project_root
             )
         except ProviderQueryError as exc:
             errors_log.record(fits_file, exc)

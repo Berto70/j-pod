@@ -79,6 +79,21 @@ git pull
 pip install -e .
 ```
 
+## Local orbit propagation
+
+The fixed orbit catalog is `jpod/propagator/unified_catalog.parquet`. SkyBoT
+and MPC MPChecker remain discovery providers; matched objects are propagated
+locally with REBOUND.
+
+Astropy downloads and caches DE440s on first use. J-POD does not download the
+616 MB SB441-N16 asteroid kernel automatically; install it at
+`jpod/propagator/sb441-n16.bsp`:
+
+```bash
+curl -L https://ssd.jpl.nasa.gov/ftp/eph/small_bodies/asteroids_de441/sb441-n16.bsp \
+  -o jpod/propagator/sb441-n16.bsp
+```
+
 ## Usage
 
 ### Working directory layout
@@ -92,7 +107,6 @@ directory by default, or the directory given with `-w/--workdir`.
 | `output/tables/` | One `<image>_results.csv` per processed image |
 | `output/plots/` | Plots, written only with `--savefig` |
 | `output/failed_images_<UTC>.txt` | Log of images whose provider query failed (created only on failure) |
-| `database/jpl_horizons_cache.db` | SQLite cache of JPL Horizons results, unless `--cache-dir` is given |
 
 The output and cache directories are created when needed.
 
