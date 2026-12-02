@@ -1,784 +1,694 @@
 # J-POD pipeline guide
 
-This guide follows the order in which one FITS image is processed by
-`jpod.main.pipeline`. When a directory is selected, `main` calls this pipeline
-once for each FITS file.
+This guide describes how one FITS image is processed by
+[`jpod.main.pipeline()`](../jpod/main.py#L149), in the order in which the
+code executes. When a directory is selected, [`main()`](../jpod/main.py#L396)
+calls `pipeline()` once per image. Appendix A gives a more detailed account
+of the header-interpretation, image-analysis and calibration helpers, and
+Section 8 lists the known limitations of the current implementation.
 
-## 1. Load the FITS image and resolve metadata
+The description corresponds to J-POD version 0.5.0 (commit `5d9c9a3`,
+1 December 2026). Line anchors in the links refer to that commit.
 
-This section traces what happens from the time [`pipeline()`](../jpod/main.py#L137)
-starts processing one FITS file until the magnitude threshold is ready for
-asteroid detection. It deliberately follows the code order. Appendix A gives a
-more granular walkthrough of the image-analysis and catalog-matching helper
-algorithms.
-
-### 1.1 Entry point and call order
-
-The command-line entry point in `main.py` selects one file or a directory of
-files and calls `pipeline()` once for each image. For each file, the relevant
-photometry path is:
+## Overview
 
 ```text
 main()
   -> pipeline(fits_file, args, output_dir)
-       -> load_image(...)
-       -> image_orientation(...)
-       -> measure_image(info)
-       -> determine_zero_point(info, measurements, catalog_dir)
-       -> calculate_limiting_magnitude(...)  [V filter and usable ZP only]
-       -> use v_lim in add_detection_probability(...) and plots
+       1. load_image(...)                      FITS data, WCS, header metadata
+          image_orientation(...)               North/East directions, parity
+       2. measure_image(info)                  background, FWHM, stellar fluxes
+          limiting magnitude:
+            header MAGLIM present  -> m_lim = MAGLIM
+            otherwise              -> determine_zero_point(...)
+                                      calculate_limiting_magnitude(...)  [V band only]
+                                      or the --vlim fallback
+       3. query_skybot(...) | query_mpc_identification(...)
+       4. enrich_with_horizons(...)            positions, rates, H, 3-sigma ellipse
+       5. add_ellipse_image_angle(...)
+          filter_in_image(...)                 objects overlapping the image
+          compute_trail_length(...)
+          add_trailing_loss(...)
+       6. add_detection_probability(...)       P_pos, P_mag, P_det
+       7. plot_field(...), plot_cutouts(...)   only with --savefig
+          save_table_csv(...)
 ```
 
-The order matters. `measure_image()` is called **before**
-`determine_zero_point()`, even if the FITS header already contains a zero
-point. It produces the background and FWHM needed by the later limit
-calculation and also detects/measures stars for a possible catalog
-calibration. A usable header zero point makes `determine_zero_point()` return
-without opening the catalog, but it does not skip the already-completed image
-measurement pass.
+## 1. Load the image and resolve its metadata
 
-### 1.2 `load_image()`: pixels, WCS, and metadata
+### 1.1 Image selection and `load_image()`
 
-[`load_image()`](../jpod/image_geometry.py#L40) in `image_geometry.py` opens
-the FITS file once, selects the science image HDU, and reads its header and
-pixel array. It passes that already-read header to
-[`resolve_header_metadata()`](../jpod/fits_header/metadata.py), which applies a detected
-header profile and returns normalized values with their source cards. The
-returned `ImageInfo` object is the shared bundle used by later steps. At a
-high level it contains:
+`main()` selects either the file given with `-f/--file` (relative to the
+input directory) or every `*.fits` and `*.fz` file in the input directory,
+in sorted order.
 
-- the image data array and its width and height;
-- a WCS (World Coordinate System) made from the FITS header;
-- sky coordinates for the image center and four corners;
-- pixel scale in arcseconds per pixel;
-- the observation time, start/end interval, keyword exposure-time value, and
-  separately calculated observation duration;
-- the resolved observatory code and where it came from;
-- selected header values: FWHM with source and units, `ZP`, `MAGZERO`,
-  `PHOTZP`, `SATURATE` or `SATLEVEL`, `EGAIN` or `GAIN`, and `FILTER`; and
-- `BUNIT` plus relevant unit-related card comments, used to classify pixels
-  as integrated ADU/DN, integrated electrons, ADU/DN per second, electrons per
-  second, or unknown.
+[`load_image()`](../jpod/image_geometry.py#L59) opens the file once and
+selects the science image HDU:
 
-The WCS is essential for catalog calibration. Catalog stars are stored at sky
-coordinates (right ascension and declination); the WCS projects those
-coordinates to image pixels so the program can match catalog and detected
-stars.
+1. the primary HDU, if it has `NAXIS ≥ 2`;
+2. otherwise the image extension with `EXTNAME = 'IMAGE'`;
+3. otherwise the first image extension with `NAXIS ≥ 2`.
 
-#### Header profiles and normalized metadata
+This makes tile-compressed (`.fz`) products, whose image is stored in an
+extension, readable without decompression by the user. A `ValueError` is
+raised if no image HDU or no data are found.
 
-[`metadata.py`](../jpod/fits_header/metadata.py) is the central place for interpreting
-raw metadata cards. It receives the selected Astropy header from
-`load_image()` and does not open the FITS file itself.
-`select_header_profile()` chooses the J-PLUS profile only when distinctive
-OAJ cards are present; otherwise the generic profile is used. Profiles map
-survey-specific aliases and units to common fields, not image-analysis or
-photometry algorithms.
+The header is passed to
+[`resolve_header_metadata()`](../jpod/fits_header/metadata.py#L118), which
+returns normalized values together with the cards they came from. The
+returned `ImageInfo` contains:
 
-For example, the J-PLUS profile recognizes `OAJ PRO FWHMSEXT` as arcseconds
-and maps `OAJ TEL GEOLON`, `OAJ TEL GEOLAT`, and `OAJ TEL GEOELEV` to
-normalized site coordinates. Generic `FWHM` continues to mean pixels. Add
-new card aliases and units to a profile when a survey convention is verified.
+- the pixel array and its dimensions;
+- the WCS, the sky coordinates of the image centre and four corners, and
+  the pixel scale in arcsec/pixel (from the first celestial axis; square
+  pixels are assumed);
+- the observation timestamp, start and end times, the photometric exposure
+  time, the profile-specific total exposure time, the observation interval
+  and the duration adopted for trail lengths;
+- the MPC observatory code and its source;
+- the header FWHM (converted to pixels), limiting magnitude (`MAGLIM`),
+  zero points (`ZP`, `MAGZERO`, `PHOTZP`), saturation level, gain and
+  filter name; and
+- the classification of the pixel units and the evidence for it.
 
-The metadata resolver checks explicit observatory-code cards first, then
-normalizes site coordinates and names for `find_code()` in
-`fits_header/obscodes.py`. If no unambiguous list match exists, the
-user-supplied `--observatory` value is used; otherwise geocentric MPC code
-`500` is used with a warning. The observatory code is for ephemeris
-calculations and is separate from image photometry.
+Pixel values are copied but neither rescaled nor calibrated.
 
-#### Observation-time metadata
+### 1.2 Header profiles
 
-The normalized metadata keeps the selected timestamp, keyword exposure-time
-value, and observation interval distinct:
+[`select_header_profile()`](../jpod/fits_header/metadata.py#L110) chooses
+the **OAJ** profile (Observatorio Astrofísico de Javalambre; J-PLUS and
+J-VAR T80Cam products) when the header contains `OAJ TEL GEOLON` or
+`OAJ PRO FWHMSEXT`; otherwise the **generic** profile is used. A profile maps
+survey-specific card names and units to normalized fields; it does not alter
+any algorithm.
 
-- Timestamp aliases are shared generic rules such as `DATE-AVG`, `DATE-BEG`,
-  `DATE-OBS`, `OBSJD`, and `MJD-OBS`. Their reference (start, middle, end) is
-  taken from the keyword definition or comment; ambiguous `DATE-OBS` defaults
-  to start. Module-level overrides in `main.py` remain available.
-- The legacy exposure-time value is read from `EXPTIME`, `EXPOSURE`, or
-  `EXPTIM`; photometric calculations continue to use this value. The J-PLUS
-  profile separately reads `TEXPTIME` as its total exposure-time value.
-- Explicit `DATE-END` or `MJD-END` cards determine the observation end when
-  present; otherwise the interval is derived from the timestamp reference and
-  exposure-time value.
-- A manually configured observation timestamp takes precedence over a header
-  end timestamp. If the start/end interval cannot be determined from the
-  available cards (for example, no exposure value and a midpoint timestamp),
-  its duration remains unavailable rather than being guessed.
-- Both exposure-time values and the start/end-derived interval are retained.
-  The profile's `trail_duration_preference` chooses the duration for trail
-  calculations: J-PLUS currently prefers `TEXPTIME`, then the observation
-  interval, then the ordinary exposure-time value. The generic profile prefers
-  the observation interval, then the ordinary exposure-time value. Change that
-  profile setting to alter precedence. The chosen value and
-  source are printed; it does not change photometric exposure handling or
-  infer pixel normalization.
-
-`describe_time(info)` reports the selected timestamp, the ordinary and total
-exposure-time values, the observation interval, and the selected trail
-duration. `describe_units(info)` reports the interpreted image-pixel units,
-the source cards, and any reason the units remain unknown.
-
-#### Other FITS cards collected
-
-The code reads finite numeric zero-point values from `ZP`, `MAGZERO`, and
-`PHOTZP`, in that precedence order. This step only parses their numbers; it
-does not prove that a value uses the right filter or flux convention. The
-first valid saturation card among
-`SATURATE` and `SATLEVEL` can be used to exclude saturated stars. For gain, `EGAIN` is tried before `GAIN`. The loader classifies explicit
-`BUNIT` values and relevant comments. Generic “counts” does not tell ADU/DN
-from electrons, and conflicting clues are treated as unknown rather than
-guessed. If explicit units are absent, comments on `PEDESTAL`, `CBLACK`, or
-`CWHITE` that explicitly identify ADU/DN can support an inference of
-integrated ADU/DN; a gain comment such as “e-/ADU” corroborates this but is
-not sufficient by itself. Explicit image-unit metadata takes precedence.
-A plain ADU/DN or electron label is treated as integrated data; an explicit
-`/s`, `/sec`, or inverse-second suffix identifies a rate image.
-ADU/DN sky-noise calculations require a positive gain; electron data do not
-apply the gain a second time. Header zero points are still interpreted using
-the existing per-second-flux convention, in the image's native data unit;
-this convention should be verified for individual camera/software headers.
-
-### 1.3 `measure_image()`: one shared image-measurement pass
-
-Back in `pipeline()`, J-POD calls
-[`measure_image(info)`](../jpod/image_analysis.py#L45). This function in
-`image_analysis.py` is used both to report stellar FWHM and to provide
-measurements to zero-point and limiting-magnitude calculations. Its return
-value, `ImageMeasurements`, contains:
-
-- `fwhm_pixels`: the selected representative stellar width;
-- `background`: the spatial background map in the image's native pixel units;
-- `noise`: a robust residual-scatter estimate used for detecting candidate
-  stars; and
-- `stars`: vetted `ImageStar` records with pixel positions, aperture fluxes,
-  profile widths, and WCS-derived sky coordinates.
-
-In order, `measure_image()`:
-
-1. Converts the data to floating-point and rejects non-2-D images or images
-   with no finite pixels.
-2. Fills non-finite pixels only for the background-estimator input, while
-   retaining a mask so they are excluded from measurements.
-3. Calls Photutils `Background2D` with 50-by-50-pixel boxes, a 3-by-3 median
-   filter, and `MedianBackground`. This returns a map of the local background.
-4. Subtracts that map to form a residual image. It estimates a robust
-   residual scatter with \(1.4826 \times \mathrm{median}(|x-\mathrm{median}(x)|)\).
-   This scatter helps identify stars; it is **not** the aperture sky noise
-   used in the limiting-magnitude equation.
-5. Finds local maxima using a 9-by-9 maximum filter, retaining peaks above
-   five times the residual scatter. It processes no more than the 100
-   brightest candidates.
-6. For each candidate, examines an 11-by-11-pixel cutout. Positive
-   background-subtracted values estimate the centroid and profile moments.
-   The moments give a profile width and elongation; overly elongated, low-SNR,
-   saturated, or flat-topped candidates are rejected.
-7. Calls
-   [`_reject_blended_profiles()`](../jpod/image_analysis.py#L266) to remove
-   detected profiles with another candidate within twice their local FWHM.
-8. Calls
-   [`_robust_median_fwhm()`](../jpod/image_analysis.py#L281) to find a
-   representative profile width. It iteratively rejects widths more than
-   three scaled MADs from the median, for up to three rounds.
-9. Calls [`_select_fwhm()`](../jpod/image_analysis.py#L246) to decide whether
-   to use that measured value or a header FWHM. A finite, positive header
-   width is accepted unless it is more than a factor of two larger or smaller
-   than the measured width. On such a mismatch it prints a note and uses the
-   image-measured width.
-10. Measures each retained star's **aperture flux**: it sums valid,
-    background-subtracted pixels within a circular aperture whose radius is
-    the selected FWHM. Non-positive fluxes and edge-truncated apertures are
-    skipped. The brightest 50 resulting stars are retained for catalog
-    matching.
-
-If there are no candidate peaks, the residual scatter is unusable, or all
-candidate profiles fail the quality checks,
-[`_measurements_without_stars()`](../jpod/image_analysis.py#L232) preserves a
-valid header FWHM when one exists and returns an empty star list. Without a
-valid header FWHM, it returns the background/noise measurements with
-`fwhm_pixels=None`; this lets the rest of the pipeline continue. The catalog
-calibration and automatic limiting-magnitude calculation report that they
-cannot proceed without stars or FWHM. The user-provided `--vlim` remains in
-effect, trailing-loss columns are unavailable, and magnitude probabilities
-use the unadjusted asteroid `V` magnitude.
-
-`_reject_blended_profiles()` also handles an empty input list directly, so it
-does not pass a malformed array to `cdist()`.
-
-### 1.4 `determine_zero_point()`: header first, catalog second
-
-`pipeline()` passes `ImageInfo`, `ImageMeasurements`, and the resolved
-catalog path to
-[`determine_zero_point()`](../jpod/photometric_calibration.py#L44). It uses
-this precedence:
-
-1. If a valid numeric `ZP` exists, use it. If either `MAGZERO` or `PHOTZP`
-   also exists and differs, issue a Python warning; `ZP` still wins.
-2. Otherwise, if a valid numeric `MAGZERO` exists, use it. If `PHOTZP` also
-   exists and differs, issue a Python warning; `MAGZERO` still wins.
-3. Otherwise, if a valid numeric `PHOTZP` exists, use it.
-4. Only when no header zero point exists does the function consider a
-   catalog-derived zero point. Catalog calibration is restricted to filters
-   recognized by `is_v_filter()` (for example `V`, `JOHNSON V`, or
-   `BESSELL V`) and recognized image units.
-5. It checks exposure time, celestial WCS, shared measurements, catalog
-   directory, and the number of detected stars. A catalog-derived calibration
-   requires at least five valid matches.
-
-For catalog matching, the helper sequence is:
-
-```text
-determine_zero_point()
-  -> _catalog_files_for_stars()
-       -> _cell_for_coordinate()
-  -> _read_v50_files()
-  -> WCS world_to_pixel()
-  -> _match_stars()
-  -> robust median / 3-MAD outlier rejection
-```
-
-`_catalog_files_for_stars()` selects only ASTAP sky cells around the detected
-stars, adding surrounding points so a match near a cell boundary is not
-missed. `_cell_for_coordinate()` converts each sky position to ASTAP's
-one-based ring/cell numbering. `_read_v50_files()` decodes the selected
-binary V50 records into arrays of RA, declination, and Johnson V magnitude.
-The WCS projects those catalog positions to pixels; `_match_stars()` makes
-nearest-neighbor, one-to-one matches within the pixel tolerance.
-
-For each retained match, integrated-image flux is divided by exposure time;
-rate-image flux is used directly. The individual per-second zero point is
-
-\[
-ZP_i = V_i + 2.5\log_{10}(F_{i,\rm rate}),
-\]
-
-where \(V_i\) is the catalog magnitude and \(F_i\) is the measured,
-background-subtracted aperture flux in the image's native units;
-\(F_{i,\rm rate}\) is that flux per second in the same native units. Outliers
-are clipped using the median and scaled median absolute deviation (MAD). The
-final image zero point is the median of the remaining individual estimates.
-The reported robust scatter describes their spread; it is not yet a full
-uncertainty estimate.
-
-The catalog is **not opened** when a usable header zero point is found. The
-image-measurement pass still ran first, as described above.
-
-### 1.5 `calculate_limiting_magnitude()`: background to one V limit
-
-If a zero point is available and the filter is recognized as V,
-`pipeline()` calls
-[`calculate_limiting_magnitude()`](../jpod/photometric_calibration.py#L184).
-It takes the median \(B\) of the spatial background map and converts it to a
-background rate \(b\) in the image's native unit per second per pixel. For
-integrated images \(b=B/t_{\rm exp}\); for rate images \(b=B\). Let \(q\) be
-electrons per native image unit: the header gain for ADU/DN, and 1 for
-electrons. For an aperture of area \(A_{\rm pix}\), the sky-only variance in
-the aperture flux **rate** is:
-
-\[
-A_{\rm pix} \approx \pi\,\mathrm{FWHM}_{\rm pixels}^{\,2},
-\qquad
-\sigma_{\rm sky,rate}^{2}
-= \frac{A_{\rm pix}\,b}{q\,t_{\rm exp}},
-\]
-\[
-V_{\rm lim}
-= ZP - 2.5\log_{10}\!\left(
-\mathrm{SNR}\,\sigma_{\rm sky,rate}\right).
-\]
-
-This is a sky-Poisson-only model. For ADU/DN, automatic \(V_{\rm lim}\) is
-unavailable if no positive `EGAIN` or `GAIN` is present; the program does not
-assume unit gain. If the image units are unknown, automatic catalog
-calibration and \(V_{\rm lim}\) are unavailable and the user-provided
-`--vlim` remains in effect. The SNR threshold defaults to 3 and can be changed
-with `--snr`.
-
-The calculated value replaces `args.vlim` for the magnitude-probability
-calculation and plots only if all required conditions succeed. A non-V
-filter, unavailable zero point, invalid background, or other calculation
-failure keeps the user-provided `--vlim` fallback. The filter check is made
-in `pipeline()` even for a header zero point; currently the automatic V limit
-is used only when the image is explicitly recognized as V band.
-
-### 1.6 Which functions do what?
-
-| Function | File | Role in this part of the pipeline |
+| Field | Generic profile | OAJ profile (in addition / instead) |
 |---|---|---|
-| `pipeline()` | [`main.py`](../jpod/main.py#L137) | Orchestrates image loading, measurements, calibration, limit calculation, and later detection. |
-| `load_image()` | [`image_geometry.py`](../jpod/image_geometry.py#L40) | Reads the science image/header once, builds WCS, and constructs `ImageInfo`. |
-| `resolve_header_metadata()` | [`metadata.py`](../jpod/fits_header/metadata.py) | Applies a header profile and resolves normalized metadata with source/unit information. |
-| `get_observatory_code()` | [`metadata.py`](../jpod/fits_header/metadata.py) | Resolves the MPC observing-site code from normalized site metadata. |
-| `measure_image()` | [`image_analysis.py`](../jpod/image_analysis.py#L45) | Estimates background/noise, FWHM, candidate star profiles, and aperture fluxes. |
-| `determine_zero_point()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L44) | Returns a header zero point or calculates one from V50 matches. |
-| `calculate_limiting_magnitude()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L184) | Turns unit-aware background, FWHM, gain, exposure, zero point, and SNR into \(V_{\rm lim}\). |
-| `add_detection_probability()` | [`detection.py`](../jpod/detection.py#L57) | Uses the selected limit to compute magnitude and combined detection probabilities. |
+| Site longitude, latitude, altitude | `SITELON`/`OBSLON`/`LONGITUD`, `SITELAT`/`OBSLAT`/`LATITUDE`, `OBSALT`/`ALTITUDE` | also `OAJ TEL GEOLON`, `OAJ TEL GEOLAT`, `OAJ TEL GEOELEV` |
+| Header FWHM | `FWHM` (pixels) | `OAJ PRO FWHMSEXT` (arcsec) first, then `FWHM` (pixels) |
+| Total exposure time | none | `TEXPTIME` |
+| Trail-duration preference | observation interval, then `EXPTIME` | `TEXPTIME`, then observation interval, then `EXPTIME` |
 
-For the detailed operations inside `measure_image()` and the V50 reader/matcher,
-see [Appendix A](#appendix-a-photometry-code-walkthrough).
+New aliases should be added to a profile only once the survey convention
+has been verified.
 
-## 2. Choose a small-body discovery provider
+### 1.3 Observation time
 
-The `--provider` CLI option selects one provider for this run:
+[`get_header_time()`](../jpod/fits_header/metadata.py#L218) reads the first
+parsable keyword in `TIME_KEYWORDS`:
 
-- `--provider mpc` queries MPC MPChecker.
-- `--provider skybot` queries SkyBoT.
+| Keyword | Format | Position within the exposure |
+|---|---|---|
+| `DATE-AVG`, `MJD-AVG` | ISO, MJD | mid |
+| `DATE-BEG`, `MJD-BEG` | ISO, MJD | start |
+| `DATE-OBS` | ISO (combined with `TIME-OBS` if the date has no time) | from comment |
+| `OBSJD`, `OBSMJD`, `MJD-OBS` | JD, MJD | from comment |
+| `SHUTOPEN` | ISO | start |
 
-The default is `skybot`. The pipeline computes a circular search radius that
-contains the image, plus the configured margin, then passes that quantity to
-the selected adapter. Each adapter converts the radius to the provider's
-expected units.
+The position within the exposure is resolved with this precedence: the
+`TIME_REFERENCE` constant in `main.py`; the keyword definition; a single
+unambiguous "start", "mid" or "end" word in the card comment; otherwise the
+start of the exposure (the FITS convention for `DATE-OBS`). The `DATE_OBS`
+constant in `main.py` overrides the header time altogether. Times are
+treated as UTC; a `TIMESYS` other than UTC produces a warning but no
+conversion.
 
-Both provider requests use the same field centre, search radius, and resolved
-observatory code, but they are not otherwise identical:
+The photometric exposure time is read from `EXPTIME`, `EXPOSURE` or `EXPTIM`
+(first positive value). The exposure start and end are computed from the
+timestamp, its position and this exposure time, unless an explicit
+`DATE-END` or `MJD-END` card gives the end (ignored when `DATE_OBS` is set).
+The observation interval is left undefined, rather than guessed, when there
+is no exposure time and the interval cannot be fixed by a start timestamp
+and an explicit end card. An end time earlier than the start raises an error.
 
-### MPC MPChecker (`--provider mpc`)
+[`_select_trail_duration()`](../jpod/fits_header/metadata.py#L268) chooses
+the duration used for trail lengths according to the profile preference
+(Section 1.2). This choice does not affect photometry, which always uses the
+photometric exposure time. `describe_time()` prints the timestamp, the
+exposure values, the interval and the adopted trail duration.
 
-- MPChecker searches minor planets. The adapter currently requests its
-  minor-planet result type and sends the resolved code in the form's `oc` field.
-- MPChecker requires a magnitude limit. J-POD currently sends `V <= 30`; this
-  is a provider-side query limit, not the image's `--vlim` detection threshold.
-- MPChecker accepts the requested epoch to centiday precision. J-POD rounds
-  the image start time to the nearest 0.01 day for its query and records the
-  resulting rounded time as `provider_epoch`. Therefore its returned positions
-  and rates need not refer to the exact image start.
-- MPChecker reports motion components in arcseconds per hour with coarser
-  precision than SkyBoT; the adapter parses those values into the shared
-  tangent-plane rate convention. It does not provide positional uncertainty
-  or object dynamical class in the parsed result.
+### 1.4 Observatory code
 
-### SkyBoT (`--provider skybot`)
+[`_get_observatory_code()`](../jpod/fits_header/metadata.py#L410) applies a
+fixed priority:
 
-- J-POD asks SkyBoT for asteroids and comets, but not planets.
-- SkyBoT receives the exact UTC image-start epoch.
-- The adapter passes `position_error=0 arcsec`, disabling SkyBoT's default
-  120-arcsecond positional-error cutoff. This retains poorly constrained
-  objects too; their reported positions can be far from Horizons predictions,
-  so inspect `posunc` and the Horizons uncertainty ellipse when comparing them.
-- SkyBoT provides positional uncertainty and object type information when
-  available. Its uncertainty can be extremely large for poorly constrained
-  objects; disabling the cutoff is not a claim that those predictions are
-  precise.
+1. `OBSCODE`, `MPCCODE` or `OBS-CODE`, if the value has the form of an MPC
+   code (three digits, or a letter followed by two digits);
+2. a match in the bundled MPC list (`fits_header/obscodes_extended.json`) by
+   [`find_code()`](../jpod/fits_header/obscodes.py#L127): first by site
+   coordinates (within 0.005 Earth radii, about 32 km), then by the
+   significant words of `TELESCOP`/`OBSERVAT`. Codes within 0.002 Earth radii
+   (about 13 km) of each other are treated as the same site; a name that
+   matches codes at different sites is not resolved;
+3. the `--observatory` argument;
+4. the geocentric code `500`, with a warning.
 
-### Example: J75 image
+The observatory code is used for the ephemeris queries only.
 
-For `data/J75_01_20110720204510.fits`, the header gives observatory code `J75`
-and an exposure from `2011-07-20 20:45:10` to `20:46:40 UTC`. Both provider
-queries use the same approximately `1.067 deg` search radius. SkyBoT searches
-at `20:45:10 UTC`, while MPChecker's centiday-rounded search epoch is
-`20:38:24 UTC`, 6 minutes 46 seconds earlier. The two providers' values should
-therefore not be compared as if they were measured at exactly the same instant.
-Horizons is queried at each provider's own epoch so the provider-to-Horizons
-comparison is time-aligned.
+### 1.5 Photometric metadata and pixel units
 
-## 3. Normalize provider results
+The following cards are read as numbers and retained only if finite (and,
+where stated, positive):
 
-Both adapters return an Astropy table following `providers/schema.py`:
+- zero points `ZP`, `MAGZERO`, `PHOTZP`, in that order of precedence;
+- saturation: first positive value of `SATURATE`, `SATLEVEL`;
+- gain (e⁻/ADU): first positive value of `EGAIN`, `GAIN`;
+- `FILTER` (string).
 
-- RA and DEC are quantities in degrees.
-- `RA_cosdec_rate` and `DEC_rate` are tangent-plane east/north rates in
-  arcseconds per hour. The RA component already includes cos(DEC).
-- `sky_speed` is the hypotenuse of those tangent-plane rate components, also
-  in arcseconds per hour. No extra cosine is applied.
-- `V` is a magnitude quantity.
-- `posunc` is in arcseconds where the provider supplies it; MPChecker's
-  unavailable value is NaN.
-- The `class` and `sub-class` fields are filled where provided; MPChecker's
-  unavailable values are empty.
-- `provider` and `provider_epoch` identify the source and the epoch associated
-  with its reported position/rates.
+`MAGLIM` is stored as found in the header, without numerical validation
+(Section 8).
 
-The selected provider's `Name` and `Number` are retained for resolving each
-candidate in Horizons.
+[`_classify_image_units()`](../jpod/fits_header/metadata.py#L494) classifies
+the pixel values as integrated ADU/DN, integrated electrons, ADU/DN per
+second, electrons per second, or unknown. It considers `BUNIT` and its
+comment, the cards `BTYPE`, `DATATYPE`, `IMAGEUNIT`, `UNITS` and `BUNIT*`,
+and `COMMENT`/`HISTORY` text or card comments that explicitly describe image,
+pixel or data units. A plain ADU/DN or electron label denotes integrated
+values; a rate requires an explicit `/s`, `/sec`, `per second` or `s^-1`.
+Generic "counts", conflicting labels, or a conflict about whether values are
+rates yield "unknown". If no explicit unit is present, comments on
+`PEDESTAL`, `CBLACK` or `CWHITE` that name ADU/DN support an inference of
+integrated ADU/DN; a gain comment of the form "e-/ADU" corroborates, but
+cannot by itself establish, that inference. `describe_units()` prints the
+result and the evidence.
+
+## 2. Measure the image and determine the limiting magnitude
+
+### 2.1 `measure_image()`
+
+[`measure_image()`](../jpod/image_analysis.py#L46) performs a single
+image-analysis pass whose results are shared by the FWHM report, the
+trailing-loss correction, the catalog calibration and the sky-noise limit.
+It returns `ImageMeasurements` with the adopted FWHM (`fwhm_pixels`), the
+image-measured FWHM (`measured_fwhm_pixels`), the background map, the
+robust residual scatter (`noise`) and up to 50 vetted stars with aperture
+fluxes and sky coordinates. The procedure is detailed in Appendix A.3; in
+summary:
+
+1. a Photutils `Background2D` map (50 × 50-pixel boxes, 3 × 3 median filter,
+   `MedianBackground`) is subtracted;
+2. local maxima above five times the scaled MAD of the residual are found,
+   and the 200 brightest are examined;
+3. candidates that are saturated, too elongated (axis ratio > 1.3), of low
+   profile SNR (< 20), flat-topped or blended are rejected;
+4. the FWHM is the robust median of the remaining profile widths, unless a
+   header FWHM agrees with it to within a factor of two, in which case the
+   header value is adopted;
+5. aperture fluxes are measured with radius equal to the adopted FWHM.
+
+If no usable stars are found, a valid header FWHM is still adopted; if
+there is none, `fwhm_pixels` is `None`. The pipeline then continues without
+trailing-loss correction and without catalog calibration.
+
+### 2.2 Selection of the limiting magnitude
+
+`pipeline()` selects the limiting magnitude in this order:
+
+1. **Header `MAGLIM`.** If present, it is used directly as `m_lim` and
+   neither the zero point nor the automatic limit is computed. It is
+   compared with a colour-shifted asteroid magnitude (Section 6). For J-VAR
+   images prepared with `edit_jvar_header.py`, `MAGLIM` is the catalog
+   5σ point-source depth in a 3″ aperture (`depth3arc5s`) in rSDSS.
+2. **Automatic V-band limit.** Otherwise a zero point is determined
+   (Section 2.3). If one is available **and** `FILTER` is recognized as V,
+   `calculate_limiting_magnitude()` is evaluated (Section 2.4).
+3. **Fallback.** If any condition fails, the `--vlim` value (default 21.5)
+   is used. The terminal output states the reason.
+
+### 2.3 `determine_zero_point()`
+
+[`determine_zero_point()`](../jpod/photometric_calibration.py#L46) returns a
+`ZeroPointResult` in the convention
+
+\[
+m = ZP - 2.5\log_{10} F_{\rm rate},
+\]
+
+where \(F_{\rm rate}\) is the background-subtracted aperture flux per second
+in the native pixel unit.
+
+1. A header `ZP` is returned if present; a differing `MAGZERO` or `PHOTZP`
+   raises a `RuntimeWarning`. Otherwise `MAGZERO` is returned (warning if
+   `PHOTZP` differs), and otherwise `PHOTZP`. The catalog is not read in
+   these cases.
+2. Without a header zero point, catalog calibration against ASTAP V50 is
+   attempted only if `FILTER` is recognized by
+   [`is_v_filter()`](../jpod/photometric_calibration.py#L307) (`V`,
+   `JOHNSON V`, `JOHNSON-V`, `BESSELL V`, `V BAND`, case-insensitive), the
+   exposure time is positive, the WCS is celestial, the pixel units are
+   known, the catalog directory exists, at least five measured stars and an
+   FWHM are available.
+3. Catalog stars are matched to measured stars (Appendix A.4); each pair
+   gives \(ZP_i = V_i + 2.5\log_{10}F_{i,\rm rate}\), with
+   \(F_{i,\rm rate} = F_i/t_{\rm exp}\) for integrated images and
+   \(F_i\) for rate images.
+4. Values more than three scaled MADs from the median are rejected (if the
+   MAD is nonzero). At least five values must remain. The result is their
+   median, reported with their scaled MAD as `scatter`; the scatter is not a
+   standard error.
+
+The catalog directory is resolved by
+[`resolve_v50_catalog_dir()`](../jpod/config.py#L30): `astap/` beside the
+`jpod/` package, otherwise `astap/` in the working directory.
+
+### 2.4 `calculate_limiting_magnitude()`
+
+[`calculate_limiting_magnitude()`](../jpod/photometric_calibration.py#L212)
+computes a sky-Poisson-limited point-source magnitude in a circular aperture
+of **3″ diameter**:
+
+\[
+A_{\rm pix} = \pi\left(\frac{1.5''}{s}\right)^{2},\qquad
+\sigma_{\rm sky,rate} = \sqrt{\frac{A_{\rm pix}\,b}{q\,t_{\rm exp}}},\qquad
+V_{\rm lim} = ZP - 2.5\log_{10}\!\left(\mathrm{SNR}\,\sigma_{\rm sky,rate}\right),
+\]
+
+where \(s\) is the pixel scale (arcsec/pixel), \(B\) the median of the
+background map, \(b = B/t_{\rm exp}\) for integrated images and \(b = B\)
+for rate images, \(q\) the gain (e⁻/ADU) for ADU/DN data and 1 for electron
+data, and SNR the `--snr` threshold (CLI default 5; the function's own
+default is 3). The calculation requires a positive exposure time, a finite
+zero point, a positive finite median background, known pixel units and,
+for ADU/DN data, a positive `EGAIN` or `GAIN`. It does not require an FWHM.
+The aperture and threshold match the 5σ, 3″-aperture convention of the
+J-PLUS/J-VAR depth values.
+
+The model contains sky Poisson noise only (no read noise, dark current,
+source noise or background-estimation error) and yields one image-wide
+value. The zero point refers to the FWHM-radius aperture of Section 2.1,
+whereas the noise refers to the 3″ aperture; no aperture correction is
+applied between them (Section 8). The
+[limiting-magnitude guide](./limiting_magnitude_guide.md) discusses the
+model in detail.
+
+## 3. Query a small-body provider
+
+The search radius is the largest centre-to-corner separation of the image
+plus `MARGIN` (5′, `config.py`), so that objects just outside the field whose
+uncertainty region reaches the image are retained. The `--provider` option
+selects the service; both receive the same field centre, radius and
+observatory code.
+
+### 3.1 SkyBoT (`--provider skybot`, default)
+
+[`query_skybot()`](../jpod/providers/skybot.py#L142) sends an IMCCE SkyBoT
+cone search through Astroquery for asteroids and comets (not planets) at the
+exact UTC exposure start, with `position_error = 0″`, which disables SkyBoT's
+default 120″ positional-error cut. Poorly constrained objects are therefore
+retained; their `posunc` can be very large.
+[`_read_skybot_response()`](../jpod/providers/skybot.py#L18) checks the HTTP
+status, XML well-formedness, `QUERY_STATUS` and the presence of a VOTable
+before parsing. SkyBoT types of the form `Class>Subclass` are split into
+`class` and `sub-class`; `Trojan`, `Mars-Crosser` (`MC`), `Hungaria`
+(`MB`/`Hungaria`) and `Comet` are mapped explicitly, and other unmapped types
+are listed in the terminal.
+
+### 3.2 MPC MPChecker (`--provider mpc`)
+
+[`query_mpc_identification()`](../jpod/providers/mpchecker.py#L169) submits
+the MPChecker web form. Its constraints are:
+
+- the observatory code must have three characters, and the radius must not
+  exceed 300′; it is rounded up to an integer number of arcminutes;
+- a magnitude limit is mandatory; J-POD sends `V ≤ 30`. This is a query
+  limit, not the detection limit;
+- the epoch is the exposure start rounded to 0.01 day (14.4 min); the
+  rounded epoch is stored as `provider_epoch`;
+- requests are retried up to three times on HTTP 429/5xx with exponential
+  back-off;
+- rates are reported in arcsec/h with lower precision than SkyBoT, and no
+  positional uncertainty or dynamical class is returned (`posunc` is NaN,
+  `class` is empty).
+
+### 3.3 Common schema
+
+Both adapters return a table built by
+[`make_provider_table()`](../jpod/providers/schema.py#L29):
+
+| Column | Content |
+|---|---|
+| `Name`, `Number` | Designation and number (empty if unnumbered) |
+| `RA`, `DEC` | Position at `provider_epoch` (deg) |
+| `RA_cosdec_rate`, `DEC_rate` | Eastward (including cos δ) and northward tangent-plane rates (arcsec/h) |
+| `sky_speed` | \(\sqrt{\dot\alpha_*^2 + \dot\delta^2}\) (arcsec/h); no further cos δ factor |
+| `V` | Predicted apparent V magnitude |
+| `posunc` | Provider positional uncertainty (arcsec; NaN for MPChecker) |
+| `class`, `sub-class` | Dynamical class (empty for MPChecker) |
+| `provider`, `provider_epoch` | Source and epoch of the values |
+
+### 3.4 Provider failures
+
+Exceptions listed in `PROVIDER_ERRORS`
+([`providers/errors.py`](../jpod/providers/errors.py#L26): `requests`
+exceptions, Astroquery timeouts, `ValueError`, `KeyError`,
+`ProviderResponseError`) raised during the provider call are converted to a
+`ProviderQueryError`. `main()` records the image in
+`output/failed_images_<UTC>.txt` ([`ErrorsLog`](../jpod/errors_log.py#L14)),
+continues with the next image and exits with status 1 at the end of the run.
+Nothing is written for the failed image. The same exception types raised
+elsewhere in the pipeline are not caught.
+
+### 3.5 Example: epoch difference between providers
+
+For `data/J75_01_20110720204510.fits` (code `J75`, exposure
+20:45:10–20:46:40 UTC on 2011-07-20) both queries use a radius of about
+1.067°. SkyBoT is queried at 20:45:10 UTC; the MPChecker epoch, rounded to
+0.01 day, is 20:38:24 UTC, 6 min 46 s earlier. Provider values must
+therefore not be compared as if they referred to the same instant; Horizons
+is queried at each provider's own epoch for that comparison (Section 4).
 
 ## 4. Enrich candidates with JPL Horizons
 
-`enrich_with_horizons` in `horizons.py` queries Horizons using candidate names
-or numbers. It asks for the provider's discovery epoch plus the exposure start
-and end epochs. Querying the discovery epoch allows the provider's coordinates
-and rates to be compared with Horizons at the same time, even when MPChecker's
-rounded epoch differs from the image start. The start and end epochs supply
-the track used by the image pipeline.
+[`enrich_with_horizons()`](../jpod/horizons.py#L341) first copies the
+provider values to `*_provider` columns and initializes the end position by
+propagating the provider rates over the observation interval. For each
+object, [`jpl_identifiers()`](../jpod/horizons.py#L172) builds candidate
+identifiers (the number, a number in parentheses in the name, an unwrapped
+provisional designation, then the name), which are tried in turn.
 
-Horizons rates are converted into the shared convention of
-`RA_cosdec_rate`, `DEC_rate`, and `sky_speed` in arcseconds per hour. The
-Horizons comparison values remain in separate in-memory columns. The final
-working columns `RA`, `DEC`, `RA_end`, `DEC_end`, and the rate columns use the
-Horizons track when Horizons supplies a complete track and both rate
-components. Otherwise, they retain the provider position/rates, and the end
-position is projected from the provider rates.
+[`query_jpl_horizons()`](../jpod/horizons.py#L221) requests ephemerides at
+three epochs (deduplicated within 10⁻⁵ s): the provider epoch, the exposure
+start and the exposure end. It returns:
 
-The `source` column says which source supplied the final working position and
-rates: either the provider's name (for example, `SkyBoT` or `MPC MPChecker`) or
-`JPL Horizons`. The original provider position, rate, apparent magnitude, and
-uncertainty are retained separately in memory for comparisons. Horizons
-position/rate comparison values are at the provider's search epoch; Horizons
-absolute magnitude `H` and uncertainty ellipse values are at exposure start.
-`H` is absolute magnitude, unlike the providers' apparent `V`.
+- at the exposure start: `RA`, `DEC`, `RA_cosdec_rate`, `DEC_rate`,
+  `sky_speed`, `H`, `SMAA_3sigma`, `SMIA_3sigma`, `THETA_3sigma`, and
+  `LOV_PA = (90° − THETA_3sigma) mod 180°` (the conversion assumes that
+  Horizons measures Θ from the +RA direction toward north);
+- at the exposure end: `RA_end`, `DEC_end`;
+- at the provider epoch: `RA_horizons`, `DEC_horizons` and the
+  corresponding rates, for provider-versus-Horizons comparison.
 
-The providers' results can differ for reasons other than epoch: MPChecker
-imposes its `V <= 30` query limit and reports minor planets, while SkyBoT is
-asked for asteroids and comets and returns positional uncertainty and type
-metadata. SkyBoT's disabled uncertainty cutoff may expose very poor orbits.
-Provider names/number formatting and catalog coverage can also differ, so a
-comparison should match normalized designations where possible and keep
+If Horizons supplies the complete track (start and end positions and both
+rate components), these replace the working columns and `source` is set to
+`JPL Horizons`; otherwise the provider values are kept and `source` names
+the provider. In that case the working "start" position refers to
+`provider_epoch`, which for MPChecker can differ from the exposure start by
+up to 7.2 min.
+
+**Caching.** Results are cached in memory for the run and in an SQLite file
+(`<workdir>/database/jpl_horizons_cache.db` by default, `--cache-dir` to
+change it) keyed by identifier, epoch list (JD) and observatory code.
+`--no-cache` bypasses the file cache. Cached entries are not invalidated
+when Horizons orbit solutions change.
+
+**Missing uncertainty ellipse.** When Horizons provides no `SMAA_3sigma` or
+`SMIA_3sigma`, the observed arc is parsed from the Horizons response header
+([`_parse_horizons_header_arc()`](../jpod/horizons.py#L196); minimum 0.5 d
+for arcs given in days, at least 365.25 d for arcs given as years), and a
+circular 3σ radius is estimated with
+[`estimate_r_3sigma_desmars()`](../jpod/horizons.py#L303):
+
+\[
+r_{3\sigma} = 3 \times 10^{\,a\log_{10}(L/{\rm d}) + b}\ \text{arcsec},
+\]
+
+with \((a, b) = (-1.448, 5.804)\) for \(L < 10\) d, \((-2.460, 6.774)\)
+for \(10 \le L < 250\) d, \((-2.036, 6.528)\) for \(250 \le L < 8000\) d and
+\((-0.254, -0.270)\) otherwise, after Desmars et al. (2013). `SMAA_3sigma`
+and `SMIA_3sigma` are set to \(r_{3\sigma}\) and the angles to 0.
+
+**Failures.** Any exception raised by a Horizons query is caught for that
+identifier; if all identifiers fail, the error is printed and the object
+keeps its provider values without an ellipse.
+
+Differences between providers arise not only from the epoch, but also from
+MPChecker's magnitude limit, the disabled SkyBoT uncertainty cut, and differences in designation formatting and
+catalog coverage. Comparisons should match normalized designations and keep
 provider-only objects visible.
 
-## 5. Project onto the image and filter
+## 5. Project onto the image and compute trails
 
-`add_ellipse_image_angle` converts the Horizons ellipse orientation to the
-image's pixel-coordinate orientation. `filter_in_image` projects the object's
-start and end positions through the FITS WCS and keeps candidates whose
-position or uncertainty ellipse overlaps the image. When Horizons did not
-provide an ellipse, the positional uncertainty available from the provider is
-used as a circular uncertainty.
+[`add_ellipse_image_angle()`](../jpod/image_geometry.py#L228) converts
+`LOV_PA` (from north through east) into `ellipse_angle`, the orientation of
+the major axis in pixel coordinates (counter-clockwise from +x, from 0° up
+to, but excluding, 180°).
 
-The pipeline then computes trail length from `sky_speed` and exposure time.
-Because speed is in arcseconds per hour, Astropy handles conversion against
-the exposure duration to obtain the angular and pixel trail lengths.
+[`filter_in_image()`](../jpod/image_geometry.py#L277) projects the start and
+end positions through the WCS (`x_pix`, `y_pix`, `x_pix_end`, `y_pix_end`)
+and retains an object if, at either epoch, its 3σ ellipse (or, without an
+ellipse, a circle of radius `posunc`) overlaps the image rectangle
+\([-0.5, n_x - 0.5] \times [-0.5, n_y - 0.5]\).
+
+[`compute_trail_length()`](../jpod/image_geometry.py#L315) computes
+`trail_length = sky_speed × t_trail` (arcsec) and `trail_length [px]`, where
+\(t_{\rm trail}\) is the adopted trail duration (Section 1.3), falling back
+to the observation interval and then the photometric exposure time.
+
+[`add_trailing_loss()`](../jpod/trailing_loss.py#L16) applies the
+trailing-loss relation of Jones et al. (2018),
+
+\[
+\Delta m = 1.25\log_{10}\!\left(1 + \frac{a\,x^{2}}{1 + b\,x}\right),\qquad
+x = \frac{\text{trail length}}{\mathrm{FWHM}},
+\]
+
+with \((a, b) = (0.42, 0)\), the detection loss for a PSF-like detection
+filter (the SNR loss would use \((0.67, 1.16)\)). It adds
+`trail_length / FWHM`, `trailing_loss` and `V_trailing = V + Δm`. Without an
+FWHM these columns are NaN and the unadjusted `V` is used downstream.
 
 ## 6. Compute detection probabilities
 
-`add_detection_probability` combines:
+[`add_detection_probability()`](../jpod/detection.py#L68) adds three
+columns.
 
-- `P_pos`: probability that the object's uncertain position is within the
-  image over the exposure.
-- `P_mag`: probability that its apparent V magnitude is brighter than the
-  configured limiting magnitude.
-- `P_det`: the product of those two probabilities.
-
-The CLI's `--pmin` threshold marks each row as detectable or not. Results are
-sorted by `P_det` before plotting and saving.
-
-## 7. Plot and save results
-
-The pipeline creates candidate and survivor plots, and optional zoom plots.
-It then writes the compact CSV selection from `OUTPUT_COLUMNS` in
-`jpod/config.py`. Provider identification fields, epoch details, and
-provider-versus-Horizons comparison columns remain available in the in-memory
-table but are intentionally omitted from the CSV to keep the saved table
-readable.
-
-## Appendix A. Photometry code walkthrough
-
-This appendix expands Section 1 into a call-by-call account. File links point
-to the relevant functions in the source tree. Read the functions in the
-sequence below while following one image through `pipeline()`.
-
-### A.1 From the command line to one FITS file
-
-[`main()`](../jpod/main.py#L333) parses the command-line arguments and chooses
-the working directory. `resolve_path()` turns the selected data and output
-paths into paths relative to that working directory (unless they are already
-absolute). The file selection is either the explicitly named `--file` or all
-`.fits` files in the selected input directory. For each file, `main()` calls
-[`pipeline()`](../jpod/main.py#L137).
-
-The photometry-specific portion of `pipeline()` has three distinct products:
-
-1. `measure_image()` produces image measurements, including a background map,
-   FWHM, and measured stars.
-2. `determine_zero_point()` produces either a header/catalog zero point or a
-   reason it could not do so.
-3. If the image filter is recognized as V and the zero point is available,
-   `calculate_limiting_magnitude()` produces an automatic V limit. Otherwise
-   the configured `--vlim` remains the value used downstream.
-
-The image-analysis pass is shared, but the result objects remain conceptually
-different: measured pixel/stars data are not themselves a calibration, and a
-zero point is not itself a limiting magnitude.
-
-### A.2 Exact work performed by `load_image()`
-
-In [`load_image()`](../jpod/image_geometry.py#L40):
-
-1. `fits.open()` opens the FITS file. The code copies `hdul[0].data` from the
-   **primary HDU** and retains `hdul[0].header`. It does not search alternate
-   HDUs for image arrays.
-2. `NAXIS1` and `NAXIS2` supply width and height. `WCS(header)` constructs the
-   pixel-to-sky coordinate transform from the FITS WCS cards.
-3. `SkyCoord.from_pixel()` converts the geometric center and the four image
-   corners into sky coordinates. The corners are used later to size a sky
-   search around the field.
-4. `proj_plane_pixel_scales(w.celestial)` estimates the celestial pixel scale;
-   the first axis is stored in arcseconds per pixel. The code currently
-   treats that as a representative scale for both axes.
-5. `load_obscodes_safe()` reads the MPC observatory list, then
-   `get_observatory_code()` resolves the site code.
-6. `get_obs_times()` determines the timestamp, its reference within the
-   exposure, and the exposure interval.
-7. The loader extracts the supported photometry-related header cards,
-   classifies units from `BUNIT` and relevant comments, then returns all of
-   this as one `ImageInfo`. `_classify_image_units()` recognizes explicit
-   ADU/DN, electrons, and per-second forms. It considers the BUNIT value and
-   its FITS comment, selected unit-description cards, and comments that
-   explicitly describe image, pixel, or data units. A gain-card comment such
-   as “gain in e-/ADU” describes the conversion factor, not necessarily the
-   stored image values. If explicit unit metadata is absent, ADU/DN comments
-   on `PEDESTAL`, `CBLACK`, or `CWHITE` can identify integrated ADU/DN, with
-   gain comments used only as corroborating evidence. Explicit image-unit
-   metadata takes precedence over these secondary clues.
-
-The data pixels are not calibrated or rescaled by `load_image()`. Loading
-metadata such as a gain does not apply the gain to the pixel array. Unit
-classification describes the existing values; it does not transform them.
-
-### A.3 Observatory lookup, one helper level deeper
-
-[`get_observatory_code()`](../jpod/fits_header/metadata.py) follows a
-fixed priority:
-
-1. Try `OBSCODE`, `MPCCODE`, and `OBS-CODE`; accept a code matching three
-   digits or one letter followed by two digits.
-2. If no direct code is usable, call
-   [`find_code()`](../jpod/fits_header/obscodes.py#L148).
-3. `find_code()` attempts a location match using longitude and latitude
-   keywords; [`site_xyz()`](../jpod/fits_header/obscodes.py#L48) converts a
-   geodetic location into the MPC list's Earth-centered representation. If a
-   location match is unavailable, the code can compare significant words in
-   `TELESCOP`/`OBSERVAT` to site names. Ambiguous name matches at different
-   locations are not guessed.
-4. If there is no unique list match, use the `--observatory` argument, if
-   supplied; otherwise print a warning and use geocentric code `500`.
-
-`load_obscodes_safe()` catches missing/unreadable-list errors and reports
-them, allowing the direct header code or manual fallback still to be used.
-The observatory lookup supports ephemeris calculations; it does not affect
-the photometric zero point.
-
-### A.4 Time interpretation, one helper level deeper
-
-[`get_obs_times()`](../jpod/fits_header/metadata.py) asks
-[`get_header_time()`](../jpod/fits_header/metadata.py) to scan
-`TIME_KEYWORDS` in order. `get_header_time()` delegates parsing to
-[`_read_time()`](../jpod/fits_header/metadata.py) for ISO strings,
-Julian dates, or modified Julian dates. A recognized keyword can define a
-time as the exposure start, middle, or end. If the keyword does not define
-it, [`_meaning_from_comment()`](../jpod/fits_header/metadata.py)
-looks for words such as “start”, “mid”, or “end” in the FITS comment. A
-configured `TIME_REFERENCE` overrides this; otherwise an unclear time is
-assumed to be the exposure start.
-
-[`get_exposure_time()`](../jpod/fits_header/metadata.py) searches
-`EXPTIME`, `EXPOSURE`, and `EXPTIM`, accepting a positive numeric value and
-expressing it in seconds. From that duration and the timestamp reference,
-`get_obs_times()` calculates `start_obs` and `end_obs`. Thus a header
-timestamp at mid-exposure is not mistakenly treated as the start when the
-keyword or comment identifies its meaning.
-
-### A.5 How `measure_image()` creates the background map and stars
-
-The entry point is
-[`measure_image()`](../jpod/image_analysis.py#L45). Its significant
-intermediate data are:
-
-```text
-data -> background map -> residual image -> candidate profiles
-     -> selected FWHM -> aperture fluxes and star sky coordinates
-```
-
-#### Background and detection-noise estimate
-
-The data array is converted to float. A `valid` mask marks finite pixels.
-Non-finite pixels are replaced by the median only in the temporary array
-passed to Photutils; the mask prevents them from being treated as real pixels.
-`Background2D` estimates a local background in boxes no larger than 50 pixels
-on each axis, applies a 3-by-3 filter, and uses `MedianBackground`.
-
-The residual is `safe_data - background`. The program computes a scaled MAD
-from finite residual pixels:
+**Positional probability `P_pos`.** The true start position is modelled as
+a bivariate normal distribution centred on (`x_pix`, `y_pix`). Its 1σ
+semi-axes are `SMAA_3sigma/3` and `SMIA_3sigma/3` (converted to pixels) at
+`ellipse_angle`; without an ellipse, an isotropic σ equal to `posunc`
+(interpreted as 1σ) is used, or zero if `posunc` is unavailable. A variance
+of 10⁻⁶ px² is added on the diagonal for numerical stability. With
+\((\Delta x, \Delta y)\) the predicted motion during the exposure,
+[`bounds_inside_both_ends()`](../jpod/detection.py#L25) gives the rectangle
+of start positions for which the object lies inside the image at both the
+start and the end of the exposure:
 
 \[
-\mathrm{noise}_{\rm detect}
-=1.4826\,\mathrm{median}(|r-\mathrm{median}(r)|).
+x \in [\max(x_{\min}, x_{\min} - \Delta x),\ \min(x_{\max}, x_{\max} - \Delta x)],
 \]
 
-This is a robust estimate used for detecting and qualifying stars. Later, the
-sky-only limit uses the background-map level and a Poisson model instead;
-these two quantities must not be conflated.
+and likewise in \(y\). `P_pos` is the probability mass in this rectangle,
+evaluated with the bivariate normal CDF
+([`position_probability()`](../jpod/detection.py#L36)). Because the image is
+convex and the motion is linear, this is also the probability that the
+object remains in the image throughout the exposure. An object that enters
+or leaves the field during the exposure therefore contributes zero, even if
+part of its trail is recorded. The uncertainty of the motion vector is not
+modelled.
 
-#### Candidate detection and profile measurements
-
-`maximum_filter()` with a 9-by-9 footprint identifies local residual maxima.
-Only peaks greater than five times `noise_detect` remain, and at most the 100
-brightest candidates are examined. Each candidate must be far enough from the
-image edge to fit an 11-by-11 cutout.
-
-For each cutout:
-
-- Saturation is checked against `SATURATE`/`SATLEVEL` if one was found.
-- Positive residual values are used as moment weights to estimate a
-  subpixel centroid. Negative residual values are excluded from centroid
-  weights but remain part of the later flux sum.
-- The code measures how those weighted pixels spread around the centroid in
-  the horizontal and vertical directions. It stores that information in a
-  symmetric 2-by-2 covariance matrix:
-  \(\begin{bmatrix}\mathrm{spread}_x^2 & \mathrm{tilt}\\
-  \mathrm{tilt} & \mathrm{spread}_y^2\end{bmatrix}\).
-  The diagonal entries describe spread along the image's x and y axes; the
-  off-diagonal entries describe whether the profile is tilted (whether
-  pixels displaced in x also tend to be displaced in y). The matrix's
-  eigenvectors point along the profile's two principal directions, and its
-  eigenvalues are the variances along those directions. Their square roots
-  are therefore Gaussian-equivalent widths, in pixels, along the minor and
-  major axes. They are standard-deviation-like widths, not full edge-to-edge
-  diameters. The code combines them with a geometric mean and converts that
-  result to FWHM using the Gaussian conversion factor below. This is a
-  moment-based approximation, not a fit of a full two-dimensional star
-  profile.
-- Profiles with an axis ratio above 1.3 are rejected as too elongated.
-- A geometric-mean width is converted to FWHM using
-  \(2\sqrt{2\ln 2}\approx2.35482\), the Gaussian standard-deviation-to-FWHM
-  factor.
-- An approximate profile SNR must be at least 20.
-- If no saturation threshold was supplied, a flat-topped 3-by-3 core is
-  rejected as a possible clipped source.
-
-These are pragmatic star-selection rules, not a full PSF fit. Each threshold
-can affect which stars contribute to FWHM and calibration.
-
-#### Blend rejection and FWHM selection
-
-`_reject_blended_profiles()` computes pairwise distances and rejects a
-profile if another detected profile is within twice the larger of their
-individual profile widths. This avoids obviously overlapping stars whose
-widths and aperture sums could be contaminated.
-
-`_robust_median_fwhm()` computes a median profile width and applies up to
-three rounds of 3-scaled-MAD rejection. Its median is then compared with the
-header FWHM by `_select_fwhm()`:
-
-- no header value: use the measured median;
-- valid positive header value within a factor of two: use the header value;
-- header value more than 2x or less than 0.5x the measured value: print a
-  note and use the measured median.
-
-There is a special fallback. If no usable profiles are found, or the residual
-scatter cannot support detection, `_measurements_without_stars()` uses a
-valid positive header FWHM when present. Without one it returns
-`fwhm_pixels=None`, while preserving the background and detection-noise
-measurements, so later pipeline stages can use their documented fallbacks
-instead of stopping.
-
-#### Aperture flux and star records
-
-For every remaining profile, the code puts a circular aperture at its
-subpixel centroid. Its radius is the selected FWHM. It sums residual values
-for valid pixels whose centers fall inside that circle:
+**Magnitude probability `P_mag`.** With \(m\) equal to `V_trailing` where
+finite and `V` otherwise,
 
 \[
-F_{\rm aperture} =
-\sum_{(x,y)\ {\rm inside\ aperture}}
-(I_{x,y}-B_{x,y}).
+P_{\rm mag} = \Phi\!\left(\frac{m_{\rm lim} - m'}{\sigma_V}\right),
 \]
 
-The sum must be finite and positive, and the aperture must fit inside the
-image. `SkyCoord.from_pixel()` maps the centroid through the WCS to RA and
-Dec. The resulting `ImageStar` carries x/y, aperture flux, peak residual,
-individual profile FWHM, RA, and Dec. Stars are sorted by flux, and at most
-the brightest 50 are returned in `ImageMeasurements`.
+where \(\Phi\) is the standard normal CDF and \(\sigma_V\) is `--sigmav`.
 
-### A.6 Catalog calibration details
+- With a header `MAGLIM`: \(m_{\rm lim} = \) `MAGLIM` and \(m' = m - 0.23\),
+  a fixed \(r - V = -0.23\) mag offset (Hoffmann et al. 2024). The offset is
+  applied regardless of `FILTER`, i.e. `MAGLIM` is assumed to be an r-band
+  depth.
+- Otherwise: \(m_{\rm lim}\) is the automatic \(V_{\rm lim}\) or `--vlim`,
+  and \(m' = m\).
 
-[`determine_zero_point()`](../jpod/photometric_calibration.py#L44) first
-checks the parsed header zero-point values. It returns immediately for `ZP`,
-then `MAGZERO`, then `PHOTZP`, if present. Therefore it does not open ASTAP
-files when any of these header values is accepted.
+The limit itself is treated as exact. Objects with no magnitude obtain NaN.
 
-When there is no header value,
-[`is_v_filter()`](../jpod/photometric_calibration.py#L248) checks whether
-`FILTER` names one of the currently accepted V forms. It then verifies
-exposure duration, celestial WCS, measurement data, catalog directory, and at
-least five candidate image stars. Catalog directory resolution is performed
-by [`resolve_v50_catalog_dir()`](../jpod/config.py#L30): prefer the `astap/`
-folder beside the installed/source package; if absent, try `astap/` in the
-selected work directory.
+**Detection probability.** \(P_{\rm det} = P_{\rm pos}\,P_{\rm mag}\).
+`detectable` is true where \(P_{\rm det} \ge\) `--pmin`. The terminal reports
+the number of detectable objects and the expected number of detections,
+\(\sum P_{\rm det}\) (NaN values ignored). The table is then sorted by
+decreasing `P_det`.
 
-The cell-selection and binary-decoding steps are:
+## 7. Plots and output table
 
-1. [`_catalog_files_for_stars()`](../jpod/photometric_calibration.py#L256)
-   converts a pixel matching radius to an angular radius with the image pixel
-   scale. The radius is the larger of 2 pixels and the selected FWHM. Around
-   each image-star coordinate it probes the coordinate itself and eight
-   directions at that radius. If, for example, these probes touch four
-   distinct sky cells, those four cell files are selected (duplicate cells
-   are only selected once). This finds likely cells without opening all 1,476.
-2. [`_cell_for_coordinate()`](../jpod/photometric_calibration.py#L280)
-   computes ASTAP's one-based declination ring and right-ascension cell. The
-   filenames have the form `v50_<ring><cell>.1476`.
-3. [`_read_v50_files()`](../jpod/photometric_calibration.py#L307) reads each
-   selected file as bytes. It skips the 110-byte file prefix, then decodes
-   **all star records in each selected cell file**, not just records already
-   known to lie inside the image. Six-byte records are interpreted in order:
-   special marker records provide a magnitude group and high declination
-   bits; following star records encode RA and the remaining declination
-   bits. The decoder returns numeric arrays in degrees and Johnson V
-   magnitudes. Malformed or unreadable cells produce warnings and are skipped.
-4. `SkyCoord` creates coordinates for the decoded stars;
-   `image_info.wcs.world_to_pixel()` projects their positions onto the image.
-   The code then discards projected positions outside the image plus a
-   matching-radius border. So, for the four-file example, it decodes all
-   records in those four files, but only nearby projected catalog stars go
-   forward to matching.
-5. [`_match_stars()`](../jpod/photometric_calibration.py#L360) uses a KD-tree
-   to find, for each projected catalog star, its nearest detected image star.
-   A pair is a candidate only if the two positions are within the pixel
-   radius. Candidates are sorted from smallest separation to largest; the
-   code accepts a candidate only if neither star has already been used.
-   For example, if two catalog stars both point to the same image detection,
-   the closer pair is kept and the other catalog star is left unmatched. This
-   prevents duplicate assignments, though this greedy rule is not guaranteed
-   to find the globally best set of pairs in crowded fields.
-6. The code calculates one rate zero point per pair. It removes values more
-   than three scaled MADs from the median (when the MAD is nonzero), requires
-   at least five remaining values, and returns their median plus their scaled
-   MAD scatter.
+With `--savefig`, three PNG files are written to `output/plots/` at 300 dpi:
 
-The algorithm is fast because it limits both the number of measured image
-stars and the number of catalog cells. Its accuracy still depends on correct
-WCS, usable star profiles, valid catalog magnitudes, filter agreement, and
-the aperture/flux convention.
+- `<image>_candidates.png`: objects of class `NEA` with their (magnified)
+  uncertainty ellipses; all objects if none is an NEA (e.g. with MPChecker);
+- `<image>_survivors.png`: all objects, with detectable objects in green and
+  annotated with `P_det`;
+- `<image>_zoom.png`: cut-outs around the objects listed in `ZOOM_OBJECTS`
+  (`main.py`), showing the start position and, for trails longer than
+  5 pixels, the motion during the exposure.
 
-### A.7 Turning measurements into `V_lim`
+The CSV file `output/tables/<image>_results.csv` contains the columns of
+`OUTPUT_COLUMNS` ([`config.py`](../jpod/config.py#L11)), in this order, with
+units appended to the column names (e.g. `RA [deg]`):
 
-[`calculate_limiting_magnitude()`](../jpod/photometric_calibration.py#L184)
-checks that exposure time, zero point, SNR, FWHM, recognized image units, and
-positive finite background are available. The catalog-derived zero point
-uses the native image-unit flux per second: integrated-image aperture flux is
-divided by exposure time, while a rate image's aperture flux is already a
-rate. Header zero points retain the same per-second-flux interpretation.
+| Group | Columns |
+|---|---|
+| Identification | `Name`, `class`, `sub-class`, `source` |
+| Positions and magnitudes | `RA`, `DEC`, `RA_end`, `DEC_end`, `V`, `V_trailing`, `H` |
+| Motion | `RA_cosdec_rate`, `DEC_rate`, `sky_speed` |
+| Trailing | `trail_length`, `trail_length [px]`, `trail_length / FWHM`, `trailing_loss` |
+| Uncertainty ellipse | `SMAA_3sigma`, `SMIA_3sigma`, `LOV_PA`, `ellipse_angle` |
+| Probabilities | `P_pos`, `P_mag`, `P_det`, `detectable` |
 
-The median of the background map \(B\) is converted to a per-second
-background \(b\) per pixel: \(b=B/t_{\rm exp}\) for integrated images, and
-\(b=B\) for images whose BUNIT is already a rate. Let \(q\) be electrons per
-native image unit: the header gain for ADU/DN, and 1 for electrons. The
-limiting-magnitude calculation is:
+Provider identifiers, epochs, pixel positions and provider-versus-Horizons
+comparison columns remain in the in-memory table but are not saved. The
+limiting magnitude and its provenance are printed in the terminal but are
+not stored in the CSV.
+
+## 8. Known limitations
+
+The following properties of the current code affect the interpretation of
+the results and are not yet resolved:
+
+1. **Aperture consistency.** The catalog zero point refers to an aperture of
+   radius equal to the FWHM, while the automatic limit uses a 3″-diameter
+   aperture; no aperture correction links the two. The two coincide only
+   when FWHM ≈ 1.5″. For header zero points, the aperture convention of the
+   provider of the zero point is not checked.
+2. **`MAGLIM` path.** `MAGLIM` is used without numerical validation and
+   without checking `FILTER`; the fixed −0.23 mag offset assumes an r-band
+   depth and a single representative asteroid colour.
+3. **Uncertainty propagation.** The limiting magnitude is treated as exact;
+   uncertainties in the zero point, FWHM and background are not propagated
+   into `P_mag`. Positional uncertainty is evaluated at the exposure start
+   only.
+4. **Noise model.** The automatic limit includes sky Poisson noise only and
+   is image-wide.
+5. **Desmars fallback.** The statistical radius does not use the object's
+   own covariance, and for arcs shorter than a few days it exceeds 10⁴″,
+   which makes `P_pos` effectively uninformative.
+6. **Error handling.**
+   - SkyBoT HTTP errors (status ≥ 400) and non-XML responses are raised as
+     `RuntimeError`, which is not in `PROVIDER_ERRORS`; such failures stop
+     the run instead of being logged.
+   - Horizons errors are caught with a generic `except Exception`, so
+     programming errors in that step are reported as query failures.
+7. **Horizons cache.** Cached entries do not expire.
+8. **Pixel scale.** Only the first celestial axis is used.
+
+## Appendix A. Detailed walkthrough
+
+### A.1 Image-unit classification: secondary evidence
+
+[`_adu_header_evidence()`](../jpod/fits_header/metadata.py#L584) is used
+only when no explicit unit clue is present. It requires an ADU/DN mention in
+the comment of `PEDESTAL`, `CBLACK` or `CWHITE`, and records gain comments of
+the form "electrons/ADU" or "e-/DN" as corroborating evidence. If any card
+also indicates a rate, the result is "unknown". FITS `BSCALE`/`BZERO` describe
+integer storage and are not used as unit information.
+
+### A.2 Observatory lookup
+
+[`site_xyz()`](../jpod/fits_header/obscodes.py#L39) converts geodetic
+longitude, latitude and altitude (WGS84) into the geocentric
+\((\rho\cos\phi', \rho\sin\phi')\) representation of the MPC list.
+[`load_obscodes_safe()`](../jpod/fits_header/obscodes.py#L82) reports an
+unreadable list and continues with the remaining fallbacks. Entries without
+a fixed position (spacecraft, roving observers) are ignored. When several
+codes share a site, the one with the most significant words in common with
+the header name, then the shortest name, is reported, and the others are
+listed.
+
+### A.3 Inside `measure_image()`
+
+**Background and detection noise.** Pixels are converted to floating point;
+non-finite pixels are masked and replaced by the median only in the array
+passed to `Background2D` (box size \(\min(50, n)\) per axis, 3 × 3 filter,
+`MedianBackground`, `exclude_percentile = 100`). The residual
+\(r = I - B\) has its robust scatter
 
 \[
-A_{\rm pix}\approx\pi\,\mathrm{FWHM}^{2},\qquad
-\sigma_{\rm sky,rate}^{2}
-=\frac{A_{\rm pix}\,b}{q\,t_{\rm exp}}.
+\sigma_{\rm detect} = 1.4826\,\mathrm{median}\left(|r - \mathrm{median}(r)|\right).
 \]
+
+\(\sigma_{\rm detect}\) is used only for source detection and qualification;
+it is not the sky noise of Section 2.4.
+
+**Candidate selection.** Local maxima of the residual in a 9 × 9 footprint
+with \(r > 5\sigma_{\rm detect}\) are sorted by peak value, and the brightest
+200 are examined. Each must lie at least 5 pixels from the edge (11 × 11
+cut-out). A candidate is rejected if:
+
+- its peak pixel is at or above the header saturation level;
+- the positive-weighted second moments give a non-positive eigenvalue;
+- the axis ratio \(\sigma_{\rm major}/\sigma_{\rm minor}\) exceeds 1.3;
+- its profile SNR, \(\sum w / (\sigma_{\rm detect}\sqrt{2\pi\sigma_{\rm major}\sigma_{\rm minor}})\),
+  is below 20; or
+- without a saturation card, more than one pixel of the 3 × 3 core equals
+  the peak value (a flat-topped, possibly clipped, core).
+
+Centroids are the first moments of the positive residual values; negative
+values are excluded from the weights. The covariance matrix of the second
+moments has eigenvalues \(\sigma_{\rm minor}^2, \sigma_{\rm major}^2\); the
+profile FWHM is \(2\sqrt{2\ln 2}\,\sqrt{\sigma_{\rm major}\sigma_{\rm minor}}
+\approx 2.35482\sqrt{\sigma_{\rm major}\sigma_{\rm minor}}\). This is a
+moment-based Gaussian-equivalent width, not a PSF fit.
+
+**Blends and FWHM.**
+[`_reject_blended_profiles()`](../jpod/image_analysis.py#L266) removes every
+profile with another profile closer than twice the larger of their FWHMs.
+[`_robust_median_fwhm()`](../jpod/image_analysis.py#L284) applies up to three
+rounds of 3-scaled-MAD clipping and returns the median.
+[`_select_fwhm()`](../jpod/image_analysis.py#L246) adopts the header FWHM if
+\(0.5 \le {\rm FWHM_{header}}/{\rm FWHM_{measured}} \le 2\), and otherwise
+prints a note and adopts the measured value. If no profile survives,
+[`_measurements_without_stars()`](../jpod/image_analysis.py#L232) keeps the
+background and noise and adopts the header FWHM if valid.
+
+**Aperture photometry.** For each retained profile, the flux is the sum of
+residual values of valid pixels whose centres lie within one adopted FWHM of
+the centroid:
 
 \[
-V_{\rm lim}
-=ZP-2.5\log_{10}
-\left(\mathrm{SNR}\,\sigma_{\rm sky,rate}\right).
+F = \sum_{(x - x_c)^2 + (y - y_c)^2 \le {\rm FWHM}^2} (I_{x,y} - B_{x,y}).
 \]
 
-This yields the same rate-based limit for the four supported cases:
-integrated ADU/DN, integrated electrons, ADU/DN per second, and electrons per
-second. ADU/DN requires a positive `EGAIN` or `GAIN`; electron data do not
-apply gain. Generic counts, missing unit clues, or conflicting clues make
-automatic catalog calibration and \(V_{\rm lim}\) unavailable. The pipeline
-continues with the user-provided `--vlim`. It also does not include read
-noise, dark noise, source shot noise, aperture correction, or
-background-estimation uncertainty. Those are explicit limitations, not
-hidden corrections.
+Stars whose window of half-size \(\max(5, \lceil 1.5\,{\rm FWHM}\rceil)\)
+crosses the image edge, or whose flux is not finite and positive, are
+skipped. The 50 brightest stars are returned with their WCS coordinates.
 
-Finally, `pipeline()` passes the calculated `v_lim` rather than `args.vlim` to
-[`add_detection_probability()`](../jpod/detection.py#L68) and the plot
-functions. That function computes \(P_{\rm mag}\) from the asteroid's
-trail-adjusted predicted V and the selected image limit. The current model
-treats the limit as exact; uncertainty propagation is future work.
+### A.4 V50 catalog matching
+
+1. [`_catalog_files_for_stars()`](../jpod/photometric_calibration.py#L315)
+   uses a matching radius of \(\max(2, {\rm FWHM})\) pixels, converted to an
+   angle with the pixel scale. For each measured star it evaluates the star
+   position and eight points at that radius (every 45°), and collects the
+   distinct sky cells containing them. Missing cell files produce a warning.
+2. [`_cell_for_coordinate()`](../jpod/photometric_calibration.py#L339)
+   returns ASTAP's one-based ring (declination bands of 90°/17.5 ≈ 5.14°,
+   with polar caps) and cell indices; files are named
+   `v50_<ring><cell>.1476`.
+3. [`_read_v50_files()`](../jpod/photometric_calibration.py#L366) skips the
+   110-byte header and decodes all 6-byte records of each selected file.
+   Marker records (first three bytes 255) set the declination high byte and
+   the magnitude, in 0.1 mag steps, of the following star records. Malformed
+   or unreadable files are skipped with a warning.
+4. Catalog positions are projected with the WCS; those outside the image by
+   more than the matching radius are discarded.
+5. [`_match_stars()`](../jpod/photometric_calibration.py#L419) finds, with a
+   KD-tree, the nearest measured star of each catalog star within the
+   matching radius, then accepts candidate pairs in order of increasing
+   separation, using each star at most once. This greedy assignment is not
+   guaranteed to be globally optimal in crowded fields.
+
+### A.5 Unit handling in the limit
+
+For the four supported pixel-unit types, the rate-domain sky variance of
+Section 2.4 becomes
+
+| Pixel units | \(\sigma^2_{\rm sky,rate}\) |
+|---|---|
+| integrated ADU/DN | \(A_{\rm pix}B/(g\,t_{\rm exp}^2)\) |
+| integrated electrons | \(A_{\rm pix}B/t_{\rm exp}^2\) |
+| ADU/DN per second | \(A_{\rm pix}B/(g\,t_{\rm exp})\) |
+| electrons per second | \(A_{\rm pix}B/t_{\rm exp}\) |
+
+Header zero points are interpreted in the same per-second, native-unit
+convention; whether this holds for a given instrument must be verified
+against its documentation.
+
+## References
+
+- Desmars, J., Bancelin, D., Hestroffer, D., & Thuillot, W. 2013, A&A, 554,
+  A32, "Statistical and numerical study of asteroid orbital uncertainty".
+- Hoffmann et al. 2024, cited in `detection.py` for the \(r - V\) offset.
+  The code does not give the full reference; it is presumably Hoffmann, T.,
+  et al., "Debiasing astro-Photometric Observations with Corrections Using
+  Statistics (DePhOCUS)", arXiv:2408.07474 (to be confirmed).
+- Jones, R. L., et al. 2018, Icarus, 303, 181, "The Large Synoptic Survey
+  Telescope as a Near-Earth Object discovery machine".

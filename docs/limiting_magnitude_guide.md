@@ -1,7 +1,7 @@
 ---
 title: "Understanding Image Limiting Magnitude"
 subtitle: "A beginner's guide to CCD images, photometry, and the J-POD implementation"
-date: "9 November 2026"
+date: "2 December 2026"
 toc-title: "Contents"
 ---
 
@@ -10,8 +10,8 @@ toc-title: "Contents"
 # How to use this guide {.unnumbered}
 
 This guide explains how an astronomical image can be assigned a limiting
-magnitude, how J-POD currently estimates one for V-band images, and what must
-be verified before that estimate can be considered robust across many images.
+magnitude, how J-POD (version 0.5.0) obtains one, and what must be verified
+before that value can be considered robust across many images.
 It is intended as a reference: terms are introduced before they are used, and
 the current implementation is distinguished from future work.
 
@@ -21,10 +21,18 @@ The short version is:
 > is an estimate based on a stated filter, calibration, noise model, aperture,
 > and detection threshold.
 
-J-POD's current automatic estimate is an **image-wide, point-source, V-band
-estimate using sky Poisson noise only**. It is an initial model, not yet a
-validated measurement of completeness. Results should be treated cautiously
-until image units, zero-point conventions, calibration scatter, and detection
+J-POD selects the limiting magnitude of an image in this order:
+
+1. a limiting magnitude written in the FITS header (`MAGLIM`), as provided
+   for J-VAR images (a 5σ point-source depth in a 3″ aperture in rSDSS);
+2. for images identified as V band, an **image-wide, point-source estimate
+   using sky Poisson noise only**, in a 3″-diameter aperture at a default
+   threshold of SNR = 5;
+3. the user-supplied `--vlim` value (default 21.5).
+
+The automatic estimate is an initial model, not yet a validated measurement
+of completeness. Results should be treated cautiously until image units,
+zero-point and aperture conventions, calibration scatter, and detection
 performance have been checked.
 
 ## Status labels used here {.unnumbered}
@@ -46,8 +54,8 @@ a factor of 100 in brightness; one magnitude is a factor of about 2.512.
 
 An image's **limiting magnitude**, written here as \(V_{\rm lim}\) for the V
 filter, is the approximate magnitude of the faintest point-like source that
-the image could detect under a specified rule. For example, an SNR-3 limit
-means the limiting source is estimated to produce a signal three times the
+the image could detect under a specified rule. For example, an SNR-5 limit
+means the limiting source is estimated to produce a signal five times the
 estimated noise in the chosen measurement aperture.
 
 This does not mean every source brighter than that value is guaranteed to be
@@ -75,8 +83,13 @@ where:
 - \(\sigma_V\) is the adopted uncertainty in the asteroid magnitude; and
 - \(\Phi\) is the cumulative distribution function of a normal distribution.
 
+When the header provides `MAGLIM`, the comparison is made in that band
+instead: \(V_{\rm lim}\) is replaced by `MAGLIM` and \(V_{\rm trailing}\) by
+\(V_{\rm trailing} - 0.23\), i.e. a fixed asteroid colour \(r - V = -0.23\)
+mag is assumed (see *Color indexes and asteroid comparisons*).
+
 This gives one probability based on magnitude. J-POD also calculates a
-positional probability and combines the two. At present, \(V_{\rm lim}\) is
+positional probability and combines the two. At present, the limit is
 treated as exact in this probability calculation. Uncertainty in the limit is
 not yet propagated into \(P_{\rm mag}\).
 
@@ -203,8 +216,21 @@ For an R-filter image, a defensible workflow would be:
 
 The assumed color would be common to the image and the asteroid population
 being studied, so the result remains one image-wide number. It is approximate:
-individual asteroids have different colors. J-POD does **not** implement
-this conversion yet.
+individual asteroids have different colors.
+
+J-POD implements the equivalent transformation on the asteroid side, and only
+when the header provides `MAGLIM`: the predicted asteroid magnitude is
+converted to the r band with a single representative color,
+
+\[
+r_{\rm asteroid} \approx V_{\rm trailing} + (r - V)_{\rm assumed},
+\qquad (r - V)_{\rm assumed} = -0.23\ {\rm mag},
+\]
+
+and compared with `MAGLIM`. The value is cited in the code as Hoffmann et
+al. (2024). Taxonomic color differences between asteroids (typically a
+few tenths of a magnitude) are not modelled, and the filter of `MAGLIM` is
+not checked: any `MAGLIM` is assumed to be an r-band depth.
 
 ## Current filter scope
 
@@ -212,10 +238,15 @@ this conversion yet.
 images explicitly identified as V band because the local ASTAP V50 catalog is
 being used for Johnson V magnitudes.
 
-**Not implemented:** calibration in R or Sloan bands, filter transformations,
-or asteroid-color corrections. Non-V images continue to use the user-provided
-`--vlim` fallback. A header zero point can still be read, but its filter and
-photometric convention are not independently validated.
+**Implemented:** for images whose header contains `MAGLIM` (J-VAR rSDSS
+images prepared with `edit_jvar_header.py`), the header depth is used
+directly, with the fixed asteroid color offset described above.
+
+**Not implemented:** catalog calibration in R or Sloan bands, calibrated
+filter transformations, or object-specific asteroid colors. Non-V images
+without `MAGLIM` use the user-provided `--vlim` fallback. A header zero point
+can still be read, but its filter and photometric convention are not
+independently validated.
 
 # Star images, FWHM, and apertures
 
@@ -234,38 +265,56 @@ brightness has fallen to half the peak height. It is a width, not a radius.
 
 J-POD estimates the widths of suitable stellar profiles and uses their robust
 median. In the current measurement pass it seeks compact, relatively round,
-bright profiles; excludes saturated and nearby blended candidates; and uses
-at most the brightest 100 profile candidates. A plausible FITS header FWHM is
-preferred. If the header value differs from the measured value by more than a
-factor of two, J-POD reports a note and uses the image-measured value.
+bright profiles; excludes saturated and nearby blended candidates; and
+examines at most the brightest 200 profile candidates. A FITS header FWHM
+(for OAJ products, `OAJ PRO FWHMSEXT` in arcseconds, converted to pixels) is
+preferred when it agrees with the measured value to within a factor of two;
+otherwise J-POD reports a note and uses the image-measured value.
 
 ## Aperture and aperture flux
 
 An **aperture** is a region around a source whose pixels are summed to
-estimate its brightness. J-POD currently uses a circular aperture with
-**radius equal to one FWHM**. For FWHM \(=3.28\) pixels, this means radius
-\(3.28\) pixels, not diameter \(3.28\) pixels.
+estimate its brightness. The **aperture flux** is the sum of the pixel values
+inside that region after subtracting the estimated background. It is
+measured in the image's pixel units. It is not the brightness of one pixel.
 
-The **aperture flux** is the sum of the pixel values inside that circle after
-subtracting the estimated background. It is measured in the image's pixel
-units. It is not the brightness of one pixel.
+J-POD currently uses two different circular apertures:
 
-For a circular aperture of radius \(r=\mathrm{FWHM}\), the continuous-area
-approximation is
+- **Calibration aperture** (stellar fluxes and catalog zero point): radius
+  equal to one FWHM. For FWHM \(=3.28\) pixels, this means radius \(3.28\)
+  pixels, not diameter. The software sums discrete pixels whose centers fall
+  inside the circle. For an ideal two-dimensional Gaussian PSF, a radius of
+  one FWHM encloses \(1 - 2^{-4} \approx 93.8\%\) of the total light.
+- **Limiting-magnitude aperture** (sky noise): diameter \(3''\), i.e. a
+  continuous area
 
-\[
-A_{\rm pix} \approx \pi\,\mathrm{FWHM}_{\rm pixels}^{\,2}.
-\]
+  \[
+  A_{\rm pix} = \pi\left(\frac{1.5''}{s}\right)^{2},
+  \]
 
-The real software sums discrete pixels whose centers fall inside the circle;
-the limiting-magnitude calculation uses the continuous area approximation
-above. For an ideal two-dimensional Gaussian PSF, a radius of one FWHM
-encloses about 94% of the total light. Real profiles may differ.
+  where \(s\) is the pixel scale in arcseconds per pixel. This matches the
+  3″-aperture convention of the J-PLUS/J-VAR depths.
 
-The catalog zero point is derived using this same aperture. That makes the
-zero point tied to the aperture measurement. A future validation should check
-whether this aperture is appropriate and whether an aperture correction is
-needed for different PSFs or image-processing pipelines.
+The zero point is tied to the aperture used to derive it, and no aperture
+correction currently links the two apertures. For a Gaussian PSF and a
+catalog-derived zero point, a source exactly at the computed \(V_{\rm lim}\)
+has a 3″-aperture SNR equal to the nominal threshold multiplied by
+\(f_{3''}/0.938\), where
+\(f_{3''} = 1 - \exp[-4\ln 2\,(1.5''/\mathrm{FWHM})^2]\) is the light
+fraction within 3″. The resulting offset of \(V_{\rm lim}\) is:
+
+| FWHM | \(f_{3''}\) | Effective SNR / nominal | \(V_{\rm lim}\) offset |
+|---|---|---|---|
+| 1.0″ | 0.998 | 1.06 | 0.07 mag too bright |
+| 1.5″ | 0.938 | 1.00 | none |
+| 2.0″ | 0.790 | 0.84 | 0.19 mag too faint |
+| 2.5″ | 0.631 | 0.67 | 0.43 mag too faint |
+| 3.0″ | 0.500 | 0.53 | 0.68 mag too faint |
+
+These values are idealized (Gaussian PSF, sky-limited noise) and indicate
+the size of the effect, not a correction to apply. Header zero points carry
+whatever aperture convention their producer used, which J-POD does not
+check.
 
 # Background and noise
 
@@ -294,12 +343,10 @@ this map to find stars and estimate the residual scatter used by star
 detection.
 
 For the limiting-magnitude formula, J-POD takes the median of the background
-map. It treats this as the typical image-wide background per pixel for the
-exposure and uses that value directly in the sky-noise formula. A background
-rate (background divided by exposure time) can help compare images with
-different exposure durations, but is not needed for this per-image
-calculation. The residual-noise estimate used during star finding is
-**not** the \(\sigma_{\rm sky}\) in the current limiting-magnitude equation.
+map as the typical image-wide background per pixel and converts it to a rate
+according to the pixel units (next section). The residual-noise estimate
+used during star finding is **not** the \(\sigma_{\rm sky}\) in the
+limiting-magnitude equation.
 
 Using one median creates one image-wide limit. It does not describe local
 changes due to vignetting, gradients, crowded fields, nebulosity, or a bright
@@ -313,7 +360,8 @@ electrons and the variance is \(N_e\) electrons squared.
 
 Let:
 
-- \(A_{\rm pix}\) be the number of pixels in the measurement aperture;
+- \(A_{\rm pix}\) be the area of the measurement aperture in pixels
+  (\(\pi(1.5''/s)^2\) for the 3″ aperture);
 - \(B\) be the median background per pixel in the units recorded by the
   image;
 - \(t_{\rm exp}\) be exposure time in seconds; and
@@ -398,7 +446,8 @@ still needs checking against each instrument's software documentation.
 
 ## Current zero-point procedure
 
-For each image, the current pipeline:
+For each image whose header does not contain `MAGLIM`, the current
+pipeline:
 
 1. Loads pixels, WCS, exposure, filter, and selected header metadata.
 2. Measures background, FWHM, candidate star profiles, and aperture fluxes
@@ -422,12 +471,21 @@ catalog. The shared image-measurement pass has already run, however, because
 background measurements are needed by the pipeline.
 
 When FWHM cannot be measured and is also absent from the header, J-POD skips
-the trailing-loss correction and the automatic limiting-magnitude estimate.
-It retains the unadjusted asteroid \(V\) for magnitude probabilities and
-keeps the user-provided `--vlim`. The output marks `V_trailing`, the
-trail-to-FWHM ratio, and trailing loss as unavailable.
+the trailing-loss correction and catalog calibration. The output marks
+`V_trailing`, the trail-to-FWHM ratio, and trailing loss as unavailable, and
+the unadjusted asteroid \(V\) is used for magnitude probabilities. The
+sky-noise limit itself does not depend on the FWHM, so it can still be
+computed when a header zero point is available; otherwise `--vlim` is
+used.
 
 ## What the J75 numbers mean
+
+> **Note.** The numbers in this section were obtained on 9 November 2026 with
+> an earlier configuration (aperture radius equal to the FWHM for the sky
+> noise, SNR threshold 3, at most 100 profile candidates). They illustrate
+> the calculation but are not the values produced by version 0.5.0, which
+> uses a 3″-diameter aperture and SNR 5. They should be regenerated before
+> being quoted.
 
 The test image `data/J75_01_20110720204510.fits` has `FILTER='V'`,
 `EXPTIME=90 s`, and no `BUNIT` card. Its `PEDESTAL` comment describes a
@@ -450,8 +508,11 @@ gives approximately:
 - robust scatter of individual star zero points: \(0.603\) mag;
 - median background: \(2491.7\) image units/pixel for the exposure, or
   \(27.69\) image units/pixel/second;
-- approximate aperture area: \(\pi(3.28)^2 \approx 33.89\) pixels;
-- sky noise in the aperture: about \(318.95\) image units; and
+- approximate aperture area (radius = FWHM, earlier configuration):
+  \(\pi(3.28)^2 \approx 33.89\) pixels;
+- sky noise in the aperture: about \(318.95\) image units, i.e.
+  \(3.544\) image units per second (implying a gain of about
+  \(0.83\ \mathrm{e^-/ADU}\)); and
 - calculated sky-only limit at SNR 3: \(V_{\rm lim}=19.1469\), approximately
   \(19.15\) mag when rounded to two decimal places.
 
@@ -482,10 +543,10 @@ flux convention.
 
 ## Formula
 
-With aperture radius equal to FWHM,
+With a 3″-diameter aperture and pixel scale \(s\) (arcsec/pixel),
 
 \[
-A_{\rm pix}\approx\pi\,\mathrm{FWHM}_{\rm pixels}^{\,2}.
+A_{\rm pix}=\pi\left(\frac{1.5''}{s}\right)^{2}.
 \]
 
 Let \(B\) be the median background per pixel, \(t_{\rm exp}\) the exposure
@@ -519,20 +580,26 @@ limit.
 ## SNR threshold
 
 **SNR** is signal-to-noise ratio: source signal divided by the uncertainty
-in that signal measurement. The default threshold is 3. It can be changed
-with `--snr`, for example `--snr 5`. A higher threshold is more conservative
-and produces a brighter (numerically smaller) limiting magnitude.
+in that signal measurement. The default threshold of the `j-pod` command is
+5, consistent with the 5σ convention of the J-PLUS/J-VAR depths. It can be
+changed with `--snr`, for example `--snr 3`. A higher threshold is more
+conservative and produces a brighter (numerically smaller) limiting
+magnitude. Changing the threshold from 5 to 3 makes the limit fainter by
+\(2.5\log_{10}(5/3) \approx 0.55\) mag.
 
 ## How the limit is used
 
-For V-band images with an available zero point, recognized image units, a
-usable FWHM and background, and (for ADU/DN) a valid gain, the calculated
-value replaces `--vlim` for the detection-probability calculation and plots.
-If those conditions are not met, J-POD reports why and falls back to the
-supplied `--vlim` value (default 21.5).
+If the header contains `MAGLIM`, that value is used and no zero point or
+sky-noise limit is computed. Otherwise, for V-band images with an available
+zero point, recognized image units, a usable background, and (for ADU/DN) a
+valid gain, the calculated value replaces `--vlim` for the
+detection-probability calculation and plots. If those conditions are not
+met, J-POD reports why and falls back to the supplied `--vlim` value
+(default 21.5). The limit used is printed in the terminal but not written to
+the output table.
 
 The calculation produces one global point-source limit using the median
-background and one representative FWHM. Asteroid trails are handled
+background and a fixed 3″ aperture. Asteroid trails are handled
 separately by the existing trailing-loss estimate, which adjusts predicted
 asteroid magnitude before computing the magnitude probability. This does not
 make the image limit a local map of sensitivity.
@@ -541,8 +608,12 @@ make the image limit a local map of sensitivity.
 
 ## Implemented now
 
-- FITS loading collects filter, exposure, selected zero-point and FWHM
-  keywords, saturation level, gain keywords, and BUNIT/unit-related comments.
+- FITS loading selects the science HDU (primary or image extension,
+  including tile-compressed `.fz` files) and collects filter, exposure,
+  `MAGLIM`, selected zero-point and FWHM keywords, saturation level, gain
+  keywords, and BUNIT/unit-related comments.
+- A header `MAGLIM` takes precedence over any computed limit and is compared
+  with asteroid magnitudes shifted by a fixed \(r - V = -0.23\) mag.
 - Explicit integrated ADU/DN, integrated electrons, ADU/DN/s, and electrons/s
   image units are distinguished. Ambiguous or conflicting unit metadata does
   not trigger a guessed automatic limit.
@@ -557,7 +628,8 @@ make the image limit a local map of sensitivity.
 - Catalog-derived calibration requires at least five matches and reports
   robust scatter.
 - A sky-only V-band limit is calculated using the unit-aware background rate,
-  FWHM-radius aperture, gain for ADU/DN data, and configurable SNR threshold.
+  a 3″-diameter aperture, gain for ADU/DN data, and a configurable SNR
+  threshold (default 5).
 - The automatic limit is passed into magnitude-probability calculations and
   plots; `--vlim` remains a fallback.
 
@@ -570,6 +642,10 @@ make the image limit a local map of sensitivity.
 - Automatic limits for ADU/DN data when no positive gain is recorded.
 - Validation that header zero points share the filter and rate/aperture
   convention used by the calculation.
+- An aperture correction between the FWHM-radius calibration aperture and
+  the 3″ limiting-magnitude aperture.
+- Validation of `MAGLIM` (numerical type, filter) and of the adopted
+  asteroid color offset; object-specific colors.
 - Read-noise, dark-current, source-shot-noise, or resampling-noise terms.
 - A spatial limiting-magnitude map or a validated typical/conservative
   image-wide background policy.
@@ -577,8 +653,7 @@ make the image limit a local map of sensitivity.
   magnitudes into a \(V_{\rm lim}\) interval.
 - Propagation of limit uncertainty into a range or distribution for
   \(P_{\rm mag}\).
-- Calibration for non-V filters or a justified conversion from another band
-  to asteroid V magnitudes.
+- Catalog calibration for non-V filters.
 - Validation against measured detection completeness using artificial-source
   injection and recovery.
 
@@ -610,17 +685,18 @@ is valid. Define and validate the meanings of header zero-point keywords.
 Decide whether the limit means typical sensitivity, a conservative value, or
 another chosen statistic. Test the median background against gradients,
 vignetting, bright stars, bad pixels, crowded fields, and source-free areas.
-Validate whether one FWHM is the right aperture radius and how its discrete
-pixel area should be calculated. Document the point-source assumption and
-any aperture correction.
+Make the calibration and noise apertures consistent: either measure
+calibration fluxes in the same 3″ aperture or derive an aperture correction
+from the measured stars. Document the point-source assumption.
 
 ## Priority 4 — Propagate uncertainty into the limit and probability
 
-Estimate uncertainty in FWHM, zero point, and background. Because FWHM affects
-both the calibration aperture and the sky-noise aperture, propagate these
-inputs together, for example by resampling the calibration stars and
-stellar-profile measurements and recalculating \(ZP\), \(\sigma_{\rm sky}\),
-and \(V_{\rm lim}\). Use the resulting limit distribution to compute a
+Estimate uncertainty in FWHM, zero point, and background. Because FWHM sets
+the calibration aperture (and, after Priority 3, possibly an aperture
+correction), propagate these inputs together, for example by resampling the
+calibration stars and stellar-profile measurements and recalculating
+\(ZP\), \(\sigma_{\rm sky}\), and \(V_{\rm lim}\). For the `MAGLIM` path,
+include the uncertainty of the adopted asteroid color. Use the resulting limit distribution to compute a
 probability interval or distribution for \(P_{\rm mag}\). Keep asteroid
 magnitude uncertainty separate from image-limit uncertainty, and state which
 sources are included.
@@ -636,10 +712,12 @@ deviations blindly.
 ## Priority 6 — Expand filter support
 
 Identify the actual filter system, use compatible reference-star magnitudes,
-and calibrate limits in the native band. If asteroid V magnitudes remain the
-comparison target, provide an explicit color-based conversion with a
-documented representative asteroid color and uncertainty. Do not silently
-treat R, Sloan \(r'\), and V as interchangeable.
+and calibrate limits in the native band. The `MAGLIM` path already applies a
+fixed asteroid color; its value and uncertainty should be validated against
+asteroid photometry in the relevant surveys, the filter of `MAGLIM` should be
+checked, and the color uncertainty should be included in \(\sigma\) for
+\(P_{\rm mag}\). Do not silently treat R, Sloan \(r'\), and V as
+interchangeable.
 
 ## Priority 7 — Validate performance on known and synthetic cases
 
@@ -651,12 +729,13 @@ actual detection completeness rather than only the analytic noise threshold.
 
 ### Immediate next development task
 
-The most useful next task is **validate the unit/gain rules on representative
-headers, including J75, then continue with the J75 checks in Priority 2**:
-confirm its stored pixel units and exposure convention, then inspect why the
-seven matched J75 stars produced a large zero-point spread. Until those
-checks are done, the automatic number is a useful experiment but not a robust
-cross-instrument result.
+The most useful next tasks are to **regenerate the J75 example with the
+current configuration and resolve the aperture inconsistency (Priority 3)**,
+then **validate the unit/gain rules and the J75 calibration (Priorities 1
+and 2)**: confirm the stored pixel units and exposure convention, and inspect
+why the seven matched J75 stars produced a large zero-point spread. Until
+those checks are done, the automatic number is a useful experiment but not
+a robust cross-instrument result.
 
 # Glossary
 
@@ -712,6 +791,9 @@ electrons per ADU.
 **Limiting magnitude (\(V_{\rm lim}\))** — Estimated faintest source magnitude
 detectable under a stated SNR and measurement procedure.
 
+**MAGLIM** — FITS header card read by J-POD as a precomputed limiting
+magnitude; for J-VAR images it holds the 5σ, 3″-aperture rSDSS depth.
+
 **Magnitude** — Logarithmic brightness scale; a smaller value is brighter.
 Magnitudes must be associated with a band and photometric system.
 
@@ -756,7 +838,12 @@ These sources provide additional detail and define relevant data standards:
 6. **Asteroid multi-band photometry:** NASA Planetary Data System Small
    Bodies Node, SDSS Moving Object Catalog,
    <https://sbn.psi.edu/pds/resource/sdssmoc.html>.
+7. **Trailing loss:** Jones, R. L., et al. 2018, Icarus, 303, 181,
+   <https://doi.org/10.1016/j.icarus.2017.11.033>.
+8. **Asteroid band corrections:** Hoffmann et al. 2024, cited in
+   `jpod/detection.py` for the \(r - V\) offset; presumably
+   arXiv:2408.07474 (DePhOCUS), to be confirmed.
 
-The code behavior described here was checked against the J-POD workspace on
-9 November 2026. External catalog products and documentation can change;
+The code behavior described here was checked against J-POD version 0.5.0
+(commit `5d9c9a3`) on 2 December 2026. External catalog products and documentation can change;
 check their current release notes before relying on catalog details.
