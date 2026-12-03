@@ -18,8 +18,8 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 
-from . import image_analysis
-from .image_geometry import load_image
+from jpod import image_analysis
+from jpod.image_geometry import load_image
 
 _DEFAULT_IMAGE = (
     Path(__file__).resolve().parent.parent

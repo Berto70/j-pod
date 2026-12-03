@@ -39,18 +39,25 @@ def normalize_designation(value) -> str:
     m = _FLOAT_INT_RE.fullmatch(text)
     return m.group(1) if m else text
 
-def _candidate_designation(number, name, catalog_index) -> str | None:
+def _candidate_designation(number, name, catalog_index, equivalents=None) -> str | None:
+    equivalents = equivalents or {}
     number_text = _clean_text(number)
+    number_key = None
     if re.fullmatch(r"\d+(?:\.0+)?", number_text):
-        candidate = number_text.split(".", 1)[0]
-        if candidate in catalog_index:
-            return candidate
+        number_key = number_text.split(".", 1)[0]
+        if number_key in catalog_index:
+            return number_key
 
     name_text = _clean_text(name)
-    candidate = normalize_designation(name_text)
-    if candidate in catalog_index:
-        return candidate
-
+    name_key = normalize_designation(name_text)
+    if name_key in catalog_index:
+        return name_key
+    # The same object can have different designations in the catalog and in the provider table, so check for known equivalents.
+    for key in (number_key, name_key):
+        alias = equivalents.get(key) if key else None
+        if alias is not None and alias in catalog_index:
+            return alias
+     
     if re.fullmatch(r"\d{4}\s+[A-Z]{1,2}\d*[A-Z]?", name_text, re.IGNORECASE):
         return None
 
@@ -107,6 +114,25 @@ class AsteroidDatabase:
                 "designations"
             )
         self.df.set_index("designation", inplace=True, verify_integrity=True)
+        self._known = frozenset(self.df.index)
+        self._equivalents = self._load_equivalents(path.with_name("designation_map.parquet"))
+
+    def _load_equivalents(self, map_path: Path):
+        if not map_path.is_file():
+            print(f"Note: {map_path.name} not found.")
+            return {}
+        m = pd.read_parquet(map_path, columns=["number", "provisional"])
+        num_in = m["number"].isin(self._known)
+        prov_in = m["provisional"].isin(self._known)
+        both = (num_in & prov_in).sum()
+        if both:
+            print(f"Warning: {both} objects appear in the catalog, both as numbered and provisional designations.")
+        a = m[num_in & ~prov_in] # the catalog contains the numbered designation: provisional -> number
+        b = m[prov_in & ~num_in] # the catalog contains the provisional designation: number -> provisional
+        eq = dict(zip(a["provisional"], a["number"]))
+        eq.update(zip(b["number"], b["provisional"]))
+        return eq
+
 
     def match_from_skybot(self, skybot_table):
         """Return matched orbit rows and their source indices in a provider table."""
@@ -114,7 +140,7 @@ class AsteroidDatabase:
         unmatched = []
         for row_index, row in enumerate(skybot_table):
             candidate = _candidate_designation(
-                row["Number"], row["Name"], self.df.index
+                row["Number"], row["Name"], self._known, self._equivalents
             )
             if candidate is not None:
                 skybot_mapping.setdefault(candidate, []).append(row_index)

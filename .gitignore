@@ -33,3 +33,4 @@ test.ipynb
 jpod/propagator/data/
 jpod/propagator/*.bsp
 jpod/propagator/unified_catalog*
+jpod/propagator/designation_map.parquet
