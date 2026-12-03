@@ -1,20 +1,24 @@
 # J-POD
 
-J-POD (version 0.5.0) estimates, for each known small body predicted to lie
-in an astronomical FITS image, the probability that it is detectable in that
-image. For every image the pipeline:
+J-POD (version 0.5.0, `dev_gb_nea_neocc`) estimates, for each near-Earth
+asteroid (NEA) predicted to lie in an astronomical FITS image, the probability
+that it is detectable in that image. It runs in three stages:
 
-1. reads the pixel data, WCS, observation interval, observatory code and
-   photometric header metadata;
-2. measures the background, stellar FWHM and stellar aperture fluxes, and
-   determines a limiting magnitude (from the header `MAGLIM`, from a
-   sky-noise model, or from the `--vlim` fallback);
-3. queries SkyBoT or MPC MPChecker for small bodies in the field;
-4. refines positions, rates and 3σ positional-uncertainty ellipses with JPL
-   Horizons;
-5. computes a positional probability (`P_pos`), a magnitude probability
-   (`P_mag`) and their product (`P_det`); and
-6. writes a CSV table and, optionally, diagnostic plots.
+1. `j-pod-catalog`: read the NEOCC Keplerian orbit files (`.ke1`, one per
+   NEA) and convert each orbit and its covariance to a heliocentric Cartesian
+   state.
+2. `j-pod-propagate`: propagate every NEA **once** with ASSIST (REBOUND +
+   JPL DE440/SB441-N16) to the start and end of every image exposure. The state
+   covariance is propagated linearly with the variational equations. The
+   output is one dataset of object-image pairs, after a coarse cone cut, with
+   astrometric positions, rates, 3σ sky ellipses and the predicted V (H,G
+   model).
+3. `j-pod`: for each image, measure the background, FWHM and limiting
+   magnitude as before, read the image's candidates from the dataset, keep
+   those whose position or 3σ ellipse overlaps the image, and compute the
+   positional probability (`P_pos`), the magnitude probability (`P_mag`) and
+   their product (`P_det`). No online service (SkyBoT, MPC, JPL Horizons) is
+   used.
 
 The pipeline is intended for observation planning and survey-level
 recoverability studies; its primary targets are J-PLUS and J-VAR (T80Cam)
@@ -42,7 +46,9 @@ pip install -e .
 ```
 
 J-POD requires Python ≥ 3.10. The runtime dependencies (Astropy, NumPy,
-SciPy, Matplotlib, Astroquery and Photutils) are installed automatically.
+SciPy, Matplotlib, Photutils, pandas/pyarrow, REBOUND 4 and ASSIST 1.2.3) are
+installed automatically. The JPL kernels are downloaded separately (next section). The validation scripts need `pip install -e ".[validation]"`
+(astroquery, sbpy).
 
 ### 3. Verify the installation
 
@@ -79,20 +85,23 @@ git pull
 pip install -e .
 ```
 
-## Local orbit propagation
+## JPL kernels (required)
 
-The fixed orbit catalog is `jpod/propagator/unified_catalog.parquet`. SkyBoT
-and MPC MPChecker remain discovery providers; matched objects are propagated
-locally with REBOUND.
-
-Astropy downloads and caches DE440s on first use. J-POD does not download the
-616 MB SB441-N16 asteroid kernel automatically; install it at
-`jpod/propagator/sb441-n16.bsp`:
+ASSIST needs the DE440 planetary ephemeris (114 MB) and the SB441-N16 kernel of
+16 massive asteroids (616 MB). Put both in `jpod/propagator/` (ignored by git),
+or pass `--planets PATH` / `--asteroids PATH` to `j-pod-propagate`. `curl -C -`
+resumes an interrupted download:
 
 ```bash
-curl -L https://ssd.jpl.nasa.gov/ftp/eph/small_bodies/asteroids_de441/sb441-n16.bsp \
+curl -L -C - https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de440.bsp \
+  -o jpod/propagator/de440.bsp
+curl -L -C - https://ssd.jpl.nasa.gov/ftp/eph/small_bodies/asteroids_de441/sb441-n16.bsp \
   -o jpod/propagator/sb441-n16.bsp
 ```
+
+ASSIST also accepts the JPL binary `linux_p1550p2650.440` instead of `de440.bsp`.
+If `de440.bsp` is absent but the optional `naif-de440` package is installed,
+its copy is used.
 
 ## Usage
 
@@ -106,23 +115,40 @@ directory by default, or the directory given with `-w/--workdir`.
 | `data/` | Input images (`*.fits` and `*.fz`), unless `-d/--dir` is given |
 | `output/tables/` | One `<image>_results.csv` per processed image |
 | `output/plots/` | Plots, written only with `--savefig` |
-| `output/failed_images_<UTC>.txt` | Log of images whose provider query failed (created only on failure) |
 
 The output and cache directories are created when needed.
 
-### Examples
-
-Process all images in `./data` with SkyBoT:
+### Workflow
 
 ```bash
-j-pod
+# 1. Orbit catalog from the NEOCC .ke1 files (one file per NEA)
+j-pod-catalog --ke1-dir neocc_ke1/ --out catalog/nea_catalog.parquet
+
+# 2. Propagate all NEAs once to all image epochs (parallel; about 0.3-1 s of CPU
+#    per object for ~7000 images)
+j-pod-propagate --catalog catalog/nea_catalog.parquet --images data/ \
+  --out ephemerides/nea_ephemerides.parquet --workers 8
+
+# 3. Detection probabilities, image by image
+j-pod -e ephemerides/nea_ephemerides.parquet
+j-pod -e ephemerides/nea_ephemerides.parquet -f image.fz --savefig --printtable
 ```
 
-Process one image with MPC MPChecker, save plots and print the full table:
+`j-pod-catalog` stops if a file has no covariance or uses a non-gravitational
+model other than Yarkovsky A2 (for example radiation pressure A/M), listing every
+such file. With `--skip-unsupported` these files are left out and listed in
+`<out>.rejected.csv`. Before propagating Yarkovsky orbits, confirm the A2 unit
+of NEOCC files with `python validation/check_neocc_ngr.py 99942.ke1`.
 
-```bash
-j-pod -w /path/to/project -f image.fits --provider mpc --savefig --printtable
-```
+`j-pod-propagate` writes `<out>.parquet` (object-image pairs) and
+`<out>_images.parquet` (every propagated image with its exposure interval,
+observatory code and footprint). Both carry the run settings, software
+versions and catalog checksum as metadata. Rerun it whenever the image set, the
+catalog or `DATE_OBS`/`TIME_REFERENCE` in `jpod/config.py` change: `j-pod`
+checks that each image's exposure times agree with the dataset to 1 ms. If any
+object fails to propagate, the failures are listed in `<out>.failed.csv`, the
+command exits with status 1, and `j-pod` refuses the dataset unless
+`--allow-incomplete-ephemerides` is given.
 
 ### Command-line options
 
@@ -132,34 +158,22 @@ j-pod -w /path/to/project -f image.fits --provider mpc --savefig --printtable
 | `-d`, `--dir` | `<workdir>/data` | Directory containing the input images |
 | `-f`, `--file` | all images in `--dir` | Single image to process (relative to `--dir`) |
 | `--output_dir` | `<workdir>/output` | Output directory |
-| `-obs`, `--observatory` | none | Fallback MPC observatory code, used only if neither the header nor the site lookup yields one (otherwise geocentric `500` is used) |
-| `--provider` | `skybot` | Small-body discovery service: `skybot` or `mpc` |
+| `-obs`, `--observatory` | none | Fallback MPC observatory code, used only if neither the header nor the site lookup yields one (otherwise geocentric `500` is used). Use the same value for `j-pod-propagate` |
+| `-e`, `--ephemerides` | (required) | Ephemeris dataset from `j-pod-propagate` |
+| `--allow-incomplete-ephemerides` | off | Accept a dataset in which some objects failed to propagate |
 | `--vlim` | 21.5 | Fallback limiting magnitude (V) used when no header `MAGLIM` or automatic estimate is available |
 | `--snr` | 5 | SNR threshold of the automatic sky-noise limiting magnitude |
 | `--sigmav` | 0.5 | Standard deviation (mag) of the predicted asteroid magnitude |
 | `--pmin` | 0.05 | `P_det` threshold that defines the `detectable` flag |
 | `--magnify` | 1.0 | Scale factor for the uncertainty ellipses drawn in the plots |
-| `--no-cache` | off | Bypass the Horizons cache and query Horizons directly |
-| `--cache-dir` | `<workdir>/database/jpl_horizons_cache.db` | Path of the Horizons cache file (`.db`), relative to the working directory |
 | `--savefig` | off | Save field, survivor and zoom plots as PNG files |
 | `--printtable` | off | Print the saved result columns to the terminal |
 | `-V`, `--version` | | Print the version and exit |
 
-Two settings are module-level constants in `jpod/main.py` rather than CLI
-options: `DATE_OBS` and `TIME_REFERENCE` (to override the observation time
-or its meaning within the exposure), and `ZOOM_OBJECTS` (designations shown
-in the zoom plot). Search margin, output columns and zoom panel size are set
-in `jpod/config.py`.
-
-### Small-body providers
-
-SkyBoT (default) and MPC MPChecker return different object sets and epochs:
-SkyBoT is queried at the exact exposure start and returns positional
-uncertainties and dynamical classes; MPChecker is queried at an epoch rounded
-to 0.01 day, applies a fixed `V ≤ 30` limit, and provides neither. Both
-outputs are normalized to positions in degrees and tangent-plane rates in
-arcsec/h before Horizons enrichment. See Section 2 of the
-[pipeline guide](./docs/pipeline_guide.md) for details.
+`DATE_OBS` and `TIME_REFERENCE` (to override the observation time or its
+meaning within the exposure), `ZOOM_OBJECTS` (designations shown in the zoom
+plot), the coarse-cut margin, the output columns, and the ASSIST force model,
+ephemeris paths and non-gravitational g(r) are set in `jpod/config.py`.
 
 ### Limiting magnitude
 
@@ -177,13 +191,9 @@ why.
 
 ### Failures
 
-If the provider query fails for an image (HTTP error, timeout, malformed or
-error response), the image is skipped and recorded in
-`output/failed_images_<UTC>.txt` (tab-separated: time, file, stage, error
-type, message, query parameters). Processing continues with the next image,
-and the command exits with status 1 if any image failed. A failed Horizons
-query for an individual object is reported in the terminal and that object
-retains its provider values. Errors in all other stages stop the run.
+Every error stops the run with its message (a missing image in the dataset, a
+time mismatch, a missing kernel), except per-object propagation failures,
+which are collected as described above.
 
 ## Auxiliary scripts
 
@@ -199,10 +209,21 @@ These modules are not part of the `j-pod` command:
   3″-aperture depth with the J-PLUS reference value:
   `python -m jpod.jplus_image_diagnostic [path/to/image.fz]`.
 
+## Validation scripts
+
+- `validation/compare_with_horizons.py CATALOG`: compares positions, 3σ
+  ellipses and V with JPL Horizons for a random sample (network needed).
+- `validation/check_neocc_ngr.py FILE.ke1 ...`: prints A2 in au/d² under the
+  assumed NGR unit (1e-10 au/d²), for comparison with published values.
+- `validation/compare_with_legacy_rebound.py`, `validation/check_a2_variational.py`:
+  consistency checks of the ASSIST propagation (frames, STM, A2 column).
+- `validation/make_synthetic_fits.py`: synthetic T80Cam images from a header
+  dump, for end-to-end tests.
+
 ## Documentation
 
 - [Pipeline guide](./docs/pipeline_guide.md): processing sequence, header
-  interpretation, providers, Horizons enrichment, probabilities and outputs.
+  interpretation, NEOCC catalog, ASSIST propagation, probabilities and outputs.
 - [Limiting-magnitude guide](./docs/limiting_magnitude_guide.md): background
   on CCD photometry and the J-POD limiting-magnitude model, with its current
   limitations.

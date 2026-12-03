@@ -20,7 +20,7 @@ photometry path is:
 
 ```text
 main()
-  -> pipeline(fits_file, args, output_dir)
+  -> pipeline(fits_file, args, output_dir, ephemerides)
        -> load_image(...)
        -> image_orientation(...)
        -> measure_image(info)
@@ -318,134 +318,112 @@ is used only when the image is explicitly recognized as V band.
 For the detailed operations inside `measure_image()` and the V50 reader/matcher,
 see [Appendix A](#appendix-a-photometry-code-walkthrough).
 
-## 2. Choose a small-body discovery provider
+## 2. Build the NEA orbit catalog (`j-pod-catalog`)
 
-The `--provider` CLI option selects one provider for this run:
+[`catalog/neocc.py`](../jpod/catalog/neocc.py) reads one NEOCC OEF2.0
+Keplerian file (`.ke1`) per object. The conventions, taken from OrbFit's
+`orbit_elements.f90`, which the NEOCC (Aegis) files follow, are:
 
-- `--provider mpc` queries MPC MPChecker.
-- `--provider skybot` queries SkyBoT.
+- `refsys = ECLM J2000`: mean ecliptic and equinox of J2000. The rotation to
+  the equator uses the IAU 1976 obliquity 84381.448″, as in OrbFit; the ~20 mas
+  ICRF frame bias is neglected.
+- `KEP`: heliocentric osculating a [au], e, i, Ω, ω, M [deg]; `MJD … TDT`
+  is the epoch in TT.
+- `MAG`: H and G (IAU H,G system).
+- `LSP nmod ndp nd [fitted]` and `NGR`: non-gravitational model and parameters.
+  nmod = 1 means (A/M [m²/t], A2 [1e-10 au/d²]). The covariance has dimension
+  nd = 6 + number of fitted parameters.
+- `COV`: the nd(nd+1)/2 upper-triangle elements, row by row, in the units of
+  the elements as written (au, deg). The reader checks them against the
+  `! RMS` comment (√diag) and requires a positive-semidefinite matrix.
 
-The default is `skybot`. The pipeline computes a circular search radius that
-contains the image, plus the configured margin, then passes that quantity to
-the selected adapter. Each adapter converts the radius to the provider's
-expected units.
+Elements are converted to a heliocentric ecliptic Cartesian state with
+μ = k² (Gaussian constant, Sun only, as OrbFit does for KEP). The covariance
+is mapped with P = J P_kep Jᵀ, where the Jacobian J is computed by the
+complex-step method (exact to machine precision). Non-gravitational rows and
+columns are carried unchanged. Orbits without covariance, and non-grav models
+other than a Yarkovsky A2 (radiation pressure A/M, comet A1–A3), are
+rejected; see the README for `--skip-unsupported`.
 
-Both provider requests use the same field centre, search radius, and resolved
-observatory code, but they are not otherwise identical:
+The A2 unit of 1e-10 au/d² is OrbFit's convention. It has not yet been checked
+on a NEOCC file: run `validation/check_neocc_ngr.py` on a NEOCC Yarkovsky orbit
+such as Apophis first.
 
-### MPC MPChecker (`--provider mpc`)
+## 3. Propagate once to every image epoch (`j-pod-propagate`)
 
-- MPChecker searches minor planets. The adapter currently requests its
-  minor-planet result type and sends the resolved code in the form's `oc` field.
-- MPChecker requires a magnitude limit. J-POD currently sends `V <= 30`; this
-  is a provider-side query limit, not the image's `--vlim` detection threshold.
-- MPChecker accepts the requested epoch to centiday precision. J-POD rounds
-  the image start time to the nearest 0.01 day for its query and records the
-  resulting rounded time as `provider_epoch`. Therefore its returned positions
-  and rates need not refer to the exact image start.
-- MPChecker reports motion components in arcseconds per hour with coarser
-  precision than SkyBoT; the adapter parses those values into the shared
-  tangent-plane rate convention. It does not provide positional uncertainty
-  or object dynamical class in the parsed result.
+### 3.1 Image index
 
-### SkyBoT (`--provider skybot`)
+[`propagator/image_index.py`](../jpod/propagator/image_index.py) reads only
+the headers, through `load_image(..., read_data=False)`. It therefore resolves
+the exposure start/end, observatory code and WCS footprint (center and
+center-to-corner radius) exactly as the per-image pipeline does later. Image
+file names must be unique: they key the dataset.
 
-- J-POD asks SkyBoT for asteroids and comets, but not planets.
-- SkyBoT receives the exact UTC image-start epoch.
-- The adapter passes `position_error=0 arcsec`, disabling SkyBoT's default
-  120-arcsecond positional-error cutoff. This retains poorly constrained
-  objects too; their reported positions can be far from local orbit
-  predictions, so inspect `posunc` and the propagated uncertainty ellipse.
-- SkyBoT provides positional uncertainty and object type information when
-  available. Its uncertainty can be extremely large for poorly constrained
-  objects; disabling the cutoff is not a claim that those predictions are
-  precise.
+### 3.2 Dynamics (ASSIST)
 
-### Example: J75 image
+[`propagator/assist_propagation.py`](../jpod/propagator/assist_propagation.py)
+runs one ASSIST simulation per object. IAS15 takes one global timestep, so
+batching NEAs would let one close approach slow all of them; the objects are
+spread over worker processes instead. Settings in `config.py`:
 
-For `data/J75_01_20110720204510.fits`, the header gives observatory code `J75`
-and an exposure from `2011-07-20 20:45:10` to `20:46:40 UTC`. Both provider
-queries use the same approximately `1.067 deg` search radius. SkyBoT searches
-at `20:45:10 UTC`, while MPChecker's centiday-rounded search epoch is
-`20:38:24 UTC`, 6 minutes 46 seconds earlier. The two providers' values should
-therefore not be compared as if they were measured at exactly the same instant.
-The local orbit is evaluated at the provider epoch as well as the exposure
-start and end.
+- forces: Sun, planets, Moon and Pluto (DE440), 16 massive asteroids
+  (SB441-N16), Earth J2–J4, solar J2, GR (EIH, with `ASSIST_GR_EIH_SOURCES = 11`
+  bodies, as in ASSIST's Apophis reference test) and non-gravitational terms;
+- Yarkovsky: transverse acceleration A2·g(r) with g(r) = (1 au/r)², OrbFit's
+  model.
 
-## 3. Normalize provider results
+The initial condition is the catalog state rotated to ICRS, plus the
+barycentric Sun state from the same DE440 at the epoch converted from TT to
+TDB. Six variational particles, one per state component, give the
+state-transition matrix Φ. When A2 is fitted, a 7th variational particle with
+dA2 = 1 gives the column ∂state/∂A2. ASSIST's non-grav variational equations
+include this derivative. The covariance at the exposure start is
+P = Φ P₀ Φᵀ (linear propagation, as in the previous REBOUND version).
 
-Both adapters return an Astropy table following `providers/schema.py`:
+States at all image epochs come from IAS15 dense output
+(`integrate_or_interpolate`), integrating backward from the catalog epoch for
+earlier images and forward for later ones. ASSIST only prints, and does not
+raise, when an interpolation fails, so J-POD checks every step itself.
 
-- RA and DEC are quantities in degrees.
-- `RA_cosdec_rate` and `DEC_rate` are tangent-plane east/north rates in
-  arcseconds per hour. The RA component already includes cos(DEC).
-- `sky_speed` is the hypotenuse of those tangent-plane rate components, also
-  in arcseconds per hour. No extra cosine is applied.
-- `V` is a magnitude quantity.
-- `posunc` is in arcseconds where the provider supplies it; MPChecker's
-  unavailable value is NaN.
-- The `class` and `sub-class` fields are filled where provided; MPChecker's
-  unavailable values are empty.
-- `provider` and `provider_epoch` identify the source and the epoch associated
-  with its reported position/rates.
+### 3.3 Coarse cut, sky quantities and V
 
-The selected provider's `Name` and `Number` are matched against normalized
-designations in the local orbit catalog. Numbered and provisional
-designations are supported; a provisional name beginning with a year is not
-mistaken for an asteroid number.
+For each object a vectorized cut keeps the images whose center is within
+(image radius + `MARGIN` + 3σ semi-major axis) of the object's start or end
+direction. `MARGIN` = 5′ covers the light-time displacement the cut neglects
+(|v⊥|/c < 1′). For the kept pairs, `ephemeris.compute_sky_observables` (the
+same function as before) gives:
 
-## 4. Propagate local catalog orbits
+- astrometric ICRS RA/Dec, light-time corrected, without aberration;
+- tangent-plane rates;
+- the 3σ ellipse (`SMAA_3sigma`, `SMIA_3sigma`, `LOV_PA`) at the exposure
+  start;
+- the end position.
 
-Matched objects are loaded from the fixed catalog
-`jpod/propagator/unified_catalog.parquet`; the application does not expose a
-catalog-path option. Each catalog state is interpreted as heliocentric
-ecliptic-J2000 Cartesian
-coordinates at its own TDT/TT epoch. Objects with a shared catalog epoch are
-integrated together with REBOUND's IAS15 integrator. The Sun, eight planets,
-and Moon are initialized from Astropy's DE440s ephemeris. The sixteen massive
-asteroid perturbers are initialized from JPL's SB441-N16 kernel: Ceres, Pallas,
-Juno, Vesta, Iris, Hygiea, Eunomia, Psyche, Euphrosyne, Europa, Cybele, Sylvia,
-Thisbe, Camilla, Davida, and Interamnia. Their JPL mass parameters are used in
-the integration. Astropy downloads and caches DE440s on first use; the
-616 MB asteroid kernel must be downloaded separately to
-`jpod/propagator/sb441-n16.bsp` (see the README). The old
-`jpod/propagator/data/sb441-n16.bsp` location is also accepted for compatibility.
-Observatory topocentric
-coordinates come from the MPC observatory-code registry shipped with J-POD.
+The observer is the DE440 geocenter plus the observatory's GCRS position from
+the MPC code.
 
-For each match, the propagator computes the provider-epoch comparison position,
-the exposure-start position and rates, the exposure-end position, and (when
-the catalog contains covariance) the 3-sigma sky uncertainty ellipse. Rates
-use the shared `RA_cosdec_rate`, `DEC_rate`, and `sky_speed` convention in
-arcseconds per hour. Sky positions use light-time and stellar-aberration-
-corrected apparent ICRF directions, and the uncertainty ellipse is projected
-onto that apparent sky plane. The original provider values are retained in
-separate in-memory columns.
+The predicted V uses the IAU H,G system with the full Bowell et al. (1989)
+phase functions ([`propagator/magnitude.py`](../jpod/propagator/magnitude.py),
+identical to `sbpy.photometry.HG`). r and the phase angle use the asteroid at
+light-emission time and Δ the light-time-corrected range, the convention of
+JPL Horizons quantities 19, 20 and 24. The phase angle is stored beside V
+because H,G was fitted for α ≤ 120°.
 
-The `source` column identifies whether the final position and rates came from
-the local orbit catalog or the provider. Unmatched objects keep the provider
-position/rates and have their end position projected from those rates. Objects
-without a usable catalog covariance likewise retain the provider's positional
-uncertainty as the circular fallback during image-overlap filtering. Catalog
-`H` is absolute magnitude, unlike the provider's apparent `V`.
+## 4. Load the image's candidates
 
-The providers' results can differ for reasons other than epoch: MPChecker
-imposes its `V <= 30` query limit and reports minor planets, while SkyBoT is
-asked for asteroids and comets and returns positional uncertainty and type
-metadata. SkyBoT's disabled uncertainty cutoff may expose very poor orbits.
-Provider names/number formatting and catalog coverage can also differ, so a
-comparison should match normalized designations where possible and keep
-provider-only objects visible. Provider-only objects are retained by the local
-pipeline rather than discarded.
+`ephemeris_dataset.EphemerisDataset.table_for_image` returns the image's rows
+as the table the rest of the pipeline expects (`RA`, `DEC`, `RA_end`,
+`DEC_end`, rates, `V`, `H`, ellipse columns, `class = NEA`, `sub-class` =
+NEOCC orbit type). It first checks that the header's exposure start and end
+agree with the dataset to 1 ms. An image absent from `<dataset>_images.parquet`
+is an error; an image present without rows has no candidates.
 
 ## 5. Project onto the image and filter
 
 `add_ellipse_image_angle` converts the propagated ellipse orientation to the
 image's pixel-coordinate orientation. `filter_in_image` projects the object's
 start and end positions through the FITS WCS and keeps candidates whose
-position or uncertainty ellipse overlaps the image. When the local catalog
-does not provide an ellipse, the positional uncertainty available from the
-provider is used as a circular uncertainty.
+position or 3σ uncertainty ellipse overlaps the image (unchanged).
 
 The pipeline then computes trail length from `sky_speed` and exposure time.
 Because speed is in arcseconds per hour, Astropy handles conversion against
@@ -468,9 +446,9 @@ sorted by `P_det` before plotting and saving.
 
 The pipeline creates candidate and survivor plots, and optional zoom plots.
 It then writes the compact CSV selection from `OUTPUT_COLUMNS` in
-`jpod/config.py`. Provider identification fields, epoch details, and
-provider comparison columns remain available in the in-memory table but are
-intentionally omitted from the CSV to keep the saved table readable.
+`jpod/config.py`, which now also lists `G`, `r_helio`, `delta` and
+`phase_angle`. Other in-memory columns (`PHA`, `THETA_3sigma`, pixel
+positions) are omitted from the CSV to keep it readable.
 
 ## Appendix A. Photometry code walkthrough
 

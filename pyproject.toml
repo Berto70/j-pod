@@ -5,25 +5,29 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "j-pod"
 version = "0.5.0"
-description = "Find asteroids in FITS images with SkyBoT and local orbit propagation."
+description = "Detection probability of NEAs in FITS images from NEOCC orbits propagated with ASSIST."
 requires-python = ">=3.10"
 
 dependencies = [
     "astropy",
     "numpy",
     "matplotlib",
-    "astroquery",
     "photutils",
     "scipy",
     "pandas",
     "pyarrow",
-    "rebound",
-    "jplephem",
-]
+    "rebound>=4.4.11,<5",   # ASSIST 1.2.x supports REBOUND 4 only
+    "assist==1.2.3",
+]   # JPL kernels (de440.bsp, sb441-n16.bsp) are downloaded manually: see README
+
+[project.optional-dependencies]
+validation = ["astroquery", "sbpy"]   # validation/ scripts only (JPL Horizons, sbpy)
 
 [project.scripts]
 # maps j-pod to main() in jpod. So can use j-pod from CLI
 j-pod = "jpod.main:main"
+j-pod-catalog = "jpod.catalog.build:main"
+j-pod-propagate = "jpod.propagator.assist_propagation:main"
 
 [tool.setuptools.packages.find]
 include = ["jpod", "jpod.*"]
@@ -31,6 +35,4 @@ include = ["jpod", "jpod.*"]
 [tool.setuptools.package-data]
 jpod = [
     "fits_header/*.json",
-    "propagator/*.parquet",
-    "propagator/*.csv",
 ]

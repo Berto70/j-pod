@@ -1,17 +1,13 @@
-"""Find asteroids in FITS images and enrich them with local orbit propagation."""
+"""Detection probability of NEAs in FITS images, from a precomputed ephemeris dataset.
+
+Run `j-pod-catalog` (NEOCC .ke1 -> orbit catalog) and `j-pod-propagate`
+(catalog -> ephemerides at every image epoch, with ASSIST) first.
+"""
 import argparse
-import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
-from astropy.time import Time
 
-import time
-import json
- 
-from . import __version__
-from .errors_log import ErrorsLog
 from .image_geometry import (
     add_ellipse_image_angle,
     filter_in_image,
@@ -19,14 +15,7 @@ from .image_geometry import (
     load_image,
     describe_time,
     describe_units,
-    search_radius,
     compute_trail_length,
-)
-from .providers import (
-    PROVIDER_ERRORS,
-    ProviderQueryError,
-    query_mpc_identification,
-    query_skybot,
 )
 from .plotting import plot_field, plot_cutouts
 from .detection import add_detection_probability
@@ -34,10 +23,12 @@ from .trailing_loss import add_trailing_loss
 from .output import save_table_csv
 from .parser import create_parser, resolve_path
 from .config import (
-    MARGIN,
+    DATE_OBS,
     OBSCODES_JSON,
     OUTPUT_COLUMNS,
+    TIME_REFERENCE,
     ZOOM_HALF_SIZE,
+    ZOOM_OBJECTS,
     resolve_v50_catalog_dir,
 )
 from .photometric_calibration import (
@@ -46,13 +37,7 @@ from .photometric_calibration import (
     is_v_filter,
 )
 from .image_analysis import measure_image
-from .propagator.propagation import enrich_with_local_orbits
-
-ZOOM_OBJECTS = ["2002 LE46", "2001 QY177","2020 UL3"]
-
-
-DATE_OBS = None         # None: read it from the header, or force it
-TIME_REFERENCE = None   # what DATE-OBS (or similar keywords) means: "start", "mid" or "end" of the exposure
+from .ephemeris_dataset import load_ephemeris_dataset
 
 
 def _ensure_pixel_trail_length(info, table):
@@ -69,11 +54,11 @@ def pipeline(
     fits_file: str,
     args: argparse.Namespace,
     output_dir: Path,
-    project_root: Path | None = None,
+    ephemerides,
 ):
     prefix = Path(fits_file).stem
     # 1. Load the FITS image and resolve its WCS, observatory code, and times
-    #    before making any provider requests.
+    #    (the same resolution the image index of j-pod-propagate used).
     info = load_image(
         fits_file, args.observatory, TIME_REFERENCE, DATE_OBS, OBSCODES_JSON
     )
@@ -194,50 +179,16 @@ def pipeline(
             )
     print()
 
-    # 3. Discover small bodies; both adapters return the shared provider schema.
-    #    A provider failure (HTTP error, timeout, unparsable response) is
-    #    re-raised as ProviderQueryError so main() can log this image and move
-    #    on; nothing has been written to disk for this image at this point.
-    radius = search_radius(info, MARGIN)
-    provider_name = "MPC MPChecker" if args.provider == "mpc" else "SkyBoT"
-    query = {
-        "obs_code": info.observatory_code,
-        "epoch_utc": Time(info.start_obs).utc.isot,
-        "ra_deg": f"{info.center.ra.deg:.5f}",
-        "dec_deg": f"{info.center.dec.deg:+.5f}",
-        "radius": f"{radius}",
-    }
-    try:
-        if args.provider == "mpc":
-            print(
-                f"Querying MPC MPChecker for minor planets in the image field "
-                f"in a radius of {radius}...",
-                flush=True,
-            )
-            table = query_mpc_identification(info, radius)
-        else:
-            print(
-                f"Querying SkyBoT for small bodies in the image field "
-                f"in a radius of {radius}...",
-                flush=True,
-            )
-            table = query_skybot(
-                info.center, radius, info.start_obs, info.observatory_code
-            )
-    except PROVIDER_ERRORS as exc:
-        raise ProviderQueryError(provider_name, exc, query) from exc
+    # 3. NEAs predicted near this image by the precomputed ASSIST propagation
+    #    (coarse cut already applied); the exposure times are checked against it.
+    table = ephemerides.table_for_image(
+        Path(fits_file).name, info.start_obs, info.end_obs
+    )
+    print(f"{len(table)} NEAs from the ephemeris dataset are near this field.")
     if len(table) == 0:
-        print("No small bodies found in this field of view.")
         return
 
-    # 4. Propagate local catalog orbits, then keep image-overlapping objects.
-    table = enrich_with_local_orbits(
-        table,
-        info.start_obs,
-        info.end_obs,
-        info.observatory_code,
-        project_root=project_root,
-    )
+    # 4. Keep image-overlapping objects (start/end position or 3-sigma ellipse).
     add_ellipse_image_angle(table, info.wcs)
     table = filter_in_image(table, info)
     compute_trail_length(info, table)
@@ -317,30 +268,14 @@ def pipeline(
         print("\n--- Complete target results ---")
         table[OUTPUT_COLUMNS].pprint_all()
 
-def _resolve_project_root(workdir: Path) -> Path | None:
-    """Find the checkout containing the fixed local orbit data."""
-    candidates = (
-        workdir,
-        Path.cwd(),
-        Path(__file__).resolve().parents[1],
-    )
-    checked = set()
-    for candidate in candidates:
-        root = candidate.resolve()
-        if root in checked:
-            continue
-        checked.add(root)
-        if (root / "jpod" / "propagator" / "unified_catalog.parquet").is_file():
-            return root
-    return None
-
-
 def main():
 
     args = create_parser().parse_args()
 
     workdir = args.workdir.resolve() if args.workdir else Path.cwd()
-    project_root = _resolve_project_root(workdir)
+    ephemerides = load_ephemeris_dataset(
+        resolve_path(args.ephemerides, workdir), args.allow_incomplete_ephemerides
+    )
 
     fits_dir = resolve_path(args.dir, workdir, default_subdir="data")
     output_dir = resolve_path(args.output_dir, workdir, default_subdir="output")
@@ -363,38 +298,10 @@ def main():
         print(f"No FITS files found in {fits_dir}")
         return
 
-    run_started = datetime.now(timezone.utc)
-    errors_log = ErrorsLog(
-        output_dir / f"failed_images_{run_started:%Y%m%dT%H%M%SZ}.txt",
-        header_lines=[
-            f"j-pod {__version__}",
-            f"run started (UTC): {run_started.isoformat(timespec='seconds')}",
-            f"command: {' '.join(sys.argv)}",
-            f"provider: {args.provider}",
-        ],
-    )
-
     for fits_file in fits_files:
         print(f"\nProcessing {fits_file}...")
-        try:
-            pipeline(
-                fits_file, args, output_dir, project_root
-            )
-        except ProviderQueryError as exc:
-            errors_log.record(fits_file, exc)
-            print(
-                f"\nERROR: {exc}\n"
-                f"Skipping {Path(fits_file).name}; logged in {errors_log.path}",
-                flush=True,
-            )
+        pipeline(fits_file, args, output_dir, ephemerides)
         print("")
-
-    if errors_log.n_failures:
-        print(
-            f"{errors_log.n_failures} of {len(fits_files)} images failed at the "
-            f"provider query and have NO results. See {errors_log.path}"
-        )
-        sys.exit(1)  # non-zero exit status so scripts notice the partial run
 
 if __name__ == "__main__":
     main()

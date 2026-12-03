@@ -232,7 +232,7 @@ def get_header_time(header, override=None):
     tried = [key for key, _, _ in TIME_KEYWORDS]
     raise ValueError(
         f"No usable observation time in the header (tried {tried})."
-        "Set DATE_OBS in main.py, e.g. DATE_OBS = '2018-12-30T01:58:54' "
+        "Set DATE_OBS in config.py, e.g. DATE_OBS = '2018-12-30T01:58:54' "
         "(UTC), or add the right keyword to TIME_KEYWORDS in metadata.py."
     )
 

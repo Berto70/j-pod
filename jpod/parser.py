@@ -52,10 +52,17 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("-obs", "--observatory", type=str, default=None,
                         help="Fallback observatory code when header/site lookup finds none")
     parser.add_argument(
-        "--provider",
-        choices=("mpc", "skybot"),
-        default="skybot",
-        help="Small-body discovery provider (default: skybot)",
+        "-e", "--ephemerides",
+        type=Path,
+        required=True,
+        help="Ephemeris dataset from j-pod-propagate (.parquet); relative to the workdir.\n"
+        + "Its companion <name>_images.parquet must sit beside it.",
+    )
+    parser.add_argument(
+        "--allow-incomplete-ephemerides",
+        action="store_true",
+        default=False,
+        help="Use a dataset in which some objects failed to propagate",
     )
     parser.add_argument(
         "--vlim",
@@ -73,10 +80,6 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pmin", type=float, default=0.05, help="Minimum detection probability")
     parser.add_argument("--magnify", type=float, default=1.0, help="Magnification factor for the ellipses in the plots")
 
-    parser.add_argument("--no-cache", action="store_true", default=False, help="Disable local cache and force fresh API queries.")
-    parser.add_argument("--cache-dir", type=Path, default=None, help="Relative path of the JPL cache DB.\n"
-                        + "Specify the file name too: the extension must be .db.\n"
-                        + "Defaults to <workdir>/database/jpl_horizons_cache.db")
 
     parser.add_argument("--savefig", action="store_true", default=False, help="Save the plots as PNG files")
     parser.add_argument("--printtable", action="store_true", default=False, help="Print the complete table of results")

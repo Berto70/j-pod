@@ -1,7 +1,7 @@
 """Detection probability: P_det = P_pos * P_mag.
 
-P_pos : probability that the true position (2D Gaussian built from the JPL
-        uncertainty ellipse) falls inside the image.
+P_pos : probability that the true position (2D Gaussian built from the
+        propagated 3-sigma uncertainty ellipse) falls inside the image.
 P_mag : probability that the true magnitude (Gaussian around V, width sigma_V)
         is brighter than the limiting magnitude V_lim.
 """

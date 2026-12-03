@@ -1,16 +1,25 @@
-"""Settings that rarely change between runs"""
+"""Settings that rarely change between runs.
+
+Everything that affects the propagated ephemerides is recorded in the
+metadata of the ephemeris dataset (see propagator/assist_propagation.py), so a
+dataset always states the settings that produced it.
+"""
 
 from pathlib import Path
 import astropy.units as u
 
-# The cone search is widened by this margin, so that objects just outside the image (but whose uncertainty ellipse
-# reaches it) are not missed. It should be larger than the distance covered by an object during the exposure. 
-MARGIN = 5 * u.arcmin   
+# The coarse cut of the propagation stage keeps an object for an image when its
+# start or end position is within (image radius + MARGIN + 3-sigma semi-major axis)
+# of the image center. MARGIN must exceed the light-time displacement that the cut
+# ignores (|v_perp|/c < 1 arcmin) and the motion during an exposure. The exact
+# overlap test (image_geometry.filter_in_image) is applied later, per image.
+MARGIN = 5 * u.arcmin
 
 # Columns of the results table, in this order
 OUTPUT_COLUMNS = [
     "Name", "class", "sub-class", "source",
-    "RA", "DEC", "RA_end", "DEC_end", "V", "V_trailing", "H",
+    "RA", "DEC", "RA_end", "DEC_end", "V", "V_trailing", "H", "G",
+    "r_helio", "delta", "phase_angle",
     "RA_cosdec_rate", "DEC_rate", "sky_speed",
     "trail_length", "trail_length [px]", "trail_length / FWHM",
     "trailing_loss",
@@ -20,11 +29,59 @@ OUTPUT_COLUMNS = [
 
 # Figures
 ZOOM_HALF_SIZE = 60
+ZOOM_OBJECTS = ["2002 LE46", "2001 QY177", "2020 UL3"]  # designations shown in the zoom plot
+
+# Observation time. Shared by the image index of the propagation stage and by
+# the per-image pipeline, so that both stages use the same epochs.
+DATE_OBS = None         # None: read it from the header, or force it (UTC string)
+TIME_REFERENCE = None   # what DATE-OBS (or similar keywords) means: "start", "mid" or "end"
 
 # MPC list used to infer an observatory code when no valid code is in the header.
 PROJECT_DIR = Path(__file__).resolve().parent
 OBSCODES_JSON = PROJECT_DIR / "fits_header" / "obscodes_extended.json"
 V50_CATALOG_DIR = PROJECT_DIR.parent / "astap"
+
+# ---------------------------------------------------------------------------
+# Propagation (ASSIST)
+# ---------------------------------------------------------------------------
+# JPL ephemeris files (see README). Both are downloaded manually into
+# jpod/propagator/ (ignored by git), or passed to j-pod-propagate with
+# --planets / --asteroids. DE440: de440.bsp (NAIF) or linux_p1550p2650.440.
+# If de440.bsp is not there but the optional `naif-de440` package is
+# installed, its copy is used.
+def _default_planet_ephemeris() -> Path:
+    local = PROJECT_DIR / "propagator" / "de440.bsp"
+    if local.is_file():
+        return local
+    try:
+        import naif_de440
+    except ImportError:
+        return local  # make_ephem() reports the missing file with instructions
+    return Path(naif_de440.__file__).with_name("de440.bsp")
+
+
+PLANET_EPHEMERIS = _default_planet_ephemeris()
+ASTEROID_EPHEMERIS = PROJECT_DIR / "propagator" / "sb441-n16.bsp"
+
+# ASSIST force model (names of assist.extras.ASSIST_FORCES). This is the ASSIST
+# default set: Sun, planets and Moon (DE440), 16 asteroids (SB441-N16),
+# non-gravitational terms, Earth J2/J3/J4, solar J2, and GR (EIH).
+ASSIST_FORCES = (
+    "SUN", "PLANETS", "ASTEROIDS", "NON_GRAVITATIONAL",
+    "EARTH_HARMONICS", "SUN_HARMONICS", "GR_EIH",
+)
+# Number of bodies with GR (EIH) terms; 1 = Sun only (ASSIST default). The
+# ASSIST Apophis reference test uses 11 (Sun, planets, Moon, Pluto).
+ASSIST_GR_EIH_SOURCES = 11
+
+# Non-gravitational transverse acceleration A2 * g(r), with
+# g(r) = alpha (r/r0)^-nm (1 + (r/r0)^nn)^-nk. These values give g = (1 au / r)^2,
+# the OrbFit Yarkovsky model with yark_exp = 2 (yark_pert.f90).
+NONGRAV_G_PARAMS = {"alpha": 1.0, "nk": 0.0, "nm": 2.0, "nn": 5.093, "r0": 1.0}
+
+# Linear (state-transition-matrix) covariance propagation; the ellipse is
+# projected at the exposure start, as before.
+ELLIPSE_NSIGMA = 3.0
 
 
 def resolve_v50_catalog_dir(workdir: Path) -> Path:

@@ -21,7 +21,7 @@ from .fits_header.metadata import (
 @dataclass
 class ImageInfo:
     """Everything we need to know about the FITS image."""
-    data: np.ndarray
+    data: np.ndarray | None   # None when loaded with read_data=False
     wcs: WCS
     nx: int
     ny: int
@@ -56,13 +56,15 @@ class ImageInfo:
     header_profile: str = "generic"
 
 
-def load_image(fits_file: str, observatory_code = None, time_reference = None, date_obs = None, obscodes_json = None)-> ImageInfo:
+def load_image(fits_file: str, observatory_code = None, time_reference = None, date_obs = None, obscodes_json = None, read_data: bool = True)-> ImageInfo:
     """Read the FITS file and return an ImageInfo.
     observatory_code : fallback code used only if neither the header nor
         obscodes_json provides a code; otherwise it defaults to geocentric 500
     time_reference : None (automatic) or 'start', 'mid', 'end' to force what the time in the header means
     obscodes_json: path of the MPC JSON list of observatory codes
     date_obs: force the observation time (UTC string); if None it is taken from the header
+    read_data: if False, only the header is read (data=None); used by the image index of the
+        propagation stage, which needs WCS and times but not pixels
     """
     with fits.open(fits_file) as hdul:
         image_hdu = hdul[0] if hdul[0].header.get("NAXIS", 0) >= 2 else None
@@ -82,10 +84,13 @@ def load_image(fits_file: str, observatory_code = None, time_reference = None, d
             raise ValueError(f"No image HDU found in FITS file: {fits_file}")
 
         header = image_hdu.header.copy()
-        image_data = image_hdu.data
-        if image_data is None:
-            raise ValueError(f"Image HDU contains no data in FITS file: {fits_file}")
-        data = image_data.copy()
+        if read_data:
+            image_data = image_hdu.data
+            if image_data is None:
+                raise ValueError(f"Image HDU contains no data in FITS file: {fits_file}")
+            data = image_data.copy()
+        else:
+            data = None
 
     nx, ny = header["NAXIS1"], header["NAXIS2"]
     w = WCS(header)
