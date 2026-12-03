@@ -29,7 +29,6 @@ jpl_horizons_cache.db
 *.db
 jpod/doubts.txt
 jpod/jplus_image_diagnostics.py
-
 test.ipynb
 jpod/propagator/data/
 jpod/propagator/*.bsp
