@@ -64,6 +64,21 @@ def _ensure_pixel_trail_length(info, table):
         )
         compute_trail_length(info, table)
 
+def _resolve_project_root(workdir: Path) -> Path | None:
+    """Find the checkout containing the fixed local orbit data."""
+    candidates = (
+        workdir,
+        Path(__file__).resolve().parents[1],
+        Path.cwd(),
+    )
+    checked = set()
+    for candidate in candidates:
+        root = candidate.resolve()
+        if root in checked:
+            continue
+        checked.add(root)
+        if (root / "jpod" / "propagator" / "unified_catalog.parquet").is_file():
+            return root
 
 def pipeline(
     fits_file: str,
@@ -320,21 +335,6 @@ def pipeline(
         print("\n--- Complete target results ---")
         table[OUTPUT_COLUMNS].pprint_all()
 
-def _resolve_project_root(workdir: Path) -> Path | None:
-    """Find the checkout containing the fixed local orbit data."""
-    candidates = (
-        workdir,
-        Path(__file__).resolve().parents[1],
-        Path.cwd(),
-    )
-    checked = set()
-    for candidate in candidates:
-        root = candidate.resolve()
-        if root in checked:
-            continue
-        checked.add(root)
-        if (root / "jpod" / "propagator" / "unified_catalog.parquet").is_file():
-            return root
     return objs_field, objs_retained, n_surv
 
 
@@ -342,7 +342,7 @@ def main():
 
     time_res = {}
 
-    time_main_in = time()
+    time_main_in = time.time()
 
     args = create_parser().parse_args()
 
@@ -371,7 +371,7 @@ def main():
         return
 
     json_path = Path("/media/gbertinelli/wd-gbertine/jvar/rSDSS/dr1/output")
-    file_name = f"{len(fits_files)}_timing_results.json"
+    file_name = f"{len(fits_files)}_timing_results_propagator_mpc.json"
     json_file = json_path / file_name
 
     run_started = datetime.now(timezone.utc)
@@ -386,7 +386,7 @@ def main():
     )
 
     for fits_file in fits_files:
-        time_in_file = time()
+        time_in_file = time.time()
         print(f"\nProcessing {fits_file}...")
         try:
             objs_field, objs_retained, objs_survived = pipeline(
@@ -400,7 +400,7 @@ def main():
                 flush=True,
             )
         print("")
-        time_tot_file = time() - time_in_file
+        time_tot_file = time.time() - time_in_file
 
         time_res[fits_file.name] = {
             "file_time": time_tot_file,
@@ -411,7 +411,7 @@ def main():
         with json_file.open("w") as f:
             json.dump(time_res, f, indent=4)
 
-    time_main_tot = time() - time_main_in
+    time_main_tot = time.time() - time_main_in
 
     time_res = {
         "main": {
