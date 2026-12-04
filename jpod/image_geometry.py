@@ -1,5 +1,6 @@
 """Image loading and geometry: WCS, orientation, ellipse angles, overlap filter."""
 
+import warnings
 from dataclasses import dataclass
 
 import astropy.units as u
@@ -8,7 +9,7 @@ import numpy as np
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.time import Time
-from astropy.wcs import WCS
+from astropy.wcs import WCS, FITSFixedWarning
 from astropy.wcs.utils import proj_plane_pixel_scales
 from .fits_header.obscodes import load_obscodes_safe
 from .fits_header.metadata import (
@@ -56,6 +57,27 @@ class ImageInfo:
     header_profile: str = "generic"
 
 
+def build_wcs(header):
+    """WCS of an image header, without two known, harmless astropy notices.
+
+    * RADECSYS is the deprecated name of RADESYS. When both are present, WCSLIB
+      uses RADESYS (for T80Cam: 'ICRS', written by SCAMP with the astrometric
+      solution) and only warns about RADECSYS ('FK5'), so RADECSYS is dropped
+      from a copy of the header. With RADECSYS alone, the header is unchanged
+      and the warning still shows.
+    * 'datfix' only reports that MJD-OBS/MJD-END were derived from DATE-OBS/
+      DATE-END inside the WCS object; J-POD takes its times from
+      fits_header.metadata, never from the WCS. Only this notice is silenced;
+      every other FITSFixedWarning still shows.
+    """
+    wcs_header = header.copy()
+    if "RADESYS" in wcs_header and "RADECSYS" in wcs_header:
+        wcs_header.remove("RADECSYS", remove_all=True)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="'datfix' made the change", category=FITSFixedWarning)
+        return WCS(wcs_header)
+
+
 def load_image(fits_file: str, observatory_code = None, time_reference = None, date_obs = None, obscodes_json = None, read_data: bool = True)-> ImageInfo:
     """Read the FITS file and return an ImageInfo.
     observatory_code : fallback code used only if neither the header nor
@@ -93,7 +115,7 @@ def load_image(fits_file: str, observatory_code = None, time_reference = None, d
             data = None
 
     nx, ny = header["NAXIS1"], header["NAXIS2"]
-    w = WCS(header)
+    w = build_wcs(header)
 
     center = SkyCoord.from_pixel((nx - 1) / 2, (ny - 1) / 2, w)
     corners = SkyCoord.from_pixel(
