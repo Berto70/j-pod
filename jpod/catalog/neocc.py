@@ -30,7 +30,8 @@ MU_SUN_AU3_D2 = GAUSS_K**2
 
 # OrbFit writes the Yarkovsky A2 in NGR in units of 1e-10 au/d^2
 # (`secacc = 1.d-10/rr**yark_exp * trans/trans_size` in yark_pert.f90).
-# NOT yet verified on a NEOCC file with NGR: see validation/check_neocc_ngr.py.
+# Checked on NEOCC's 101955_Bennu.ke1 (2026-12): NGR A2 = -4.604765e-04 gives
+# -4.605e-14 au/d^2, the published Bennu value (validation/check_neocc_ngr.py).
 OEF_A2_UNIT_AU_D2 = 1.0e-10
 
 KEP_NAMES = ("a", "e", "i", "Omega", "omega", "M")
