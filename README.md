@@ -140,6 +140,12 @@ such file. With `--skip-unsupported` these files are left out and listed in
 `<out>.rejected.csv`. Before propagating Yarkovsky orbits, confirm the A2 unit
 of NEOCC files with `python validation/check_neocc_ngr.py 99942.ke1`.
 
+To rerun the propagation (e.g. after a catalog update) without reading the
+headers again, pass the image index of an earlier run instead of `--images`:
+`--image-index ephemerides/nea_ephemerides_images.parquet`. It is refused if
+any image was added, removed or modified (size or modification time), or if
+`DATE_OBS`, `TIME_REFERENCE` or `-obs` changed; then re-index with `--images`.
+
 `j-pod-propagate` writes `<out>.parquet` (object-image pairs) and
 `<out>_images.parquet` (every propagated image with its exposure interval,
 observatory code and footprint). Both carry the run settings, software

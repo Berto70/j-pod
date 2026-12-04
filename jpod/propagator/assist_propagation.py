@@ -59,7 +59,7 @@ from .ephemeris import (
     observer_states_barycentric_icrs,
     sun_states_barycentric_icrs,
 )
-from .image_index import index_images
+from .image_index import find_fits_files, index_images, load_image_index
 from .magnitude import hg_apparent_magnitude, photometric_geometry
 
 C_AU_PER_DAY = C_AU_PER_YR / DAYS_PER_YEAR
@@ -413,7 +413,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Propagate the NEA catalog once to every image epoch (ASSIST).")
     parser.add_argument("--catalog", type=Path, required=True, help="Catalog parquet from j-pod-catalog")
-    parser.add_argument("--images", type=Path, required=True, help="Folder of FITS images (*.fits, *.fz)")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--images", type=Path, help="Folder of FITS images (*.fits, *.fz): index their headers")
+    source.add_argument("--image-index", type=Path,
+                        help="Reuse a saved image index (e.g. an earlier <out>_images.parquet) instead of "
+                             "reading the headers; refused if any image or time setting changed")
     parser.add_argument("--out", type=Path, required=True, help="Output ephemeris dataset (.parquet)")
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     parser.add_argument("-obs", "--observatory", type=str, default=None,
@@ -429,11 +433,17 @@ def main(argv=None):
     catalog = pd.read_parquet(args.catalog)
     if args.limit is not None:
         catalog = catalog.iloc[: args.limit]
-    fits_files = sorted(p for pattern in ("*.fits", "*.fz") for p in args.images.glob(pattern))
-    if not fits_files:
-        raise FileNotFoundError(f"No FITS files in {args.images}")
-    print(f"Indexing {len(fits_files)} image headers...", flush=True)
-    image_index = index_images(fits_files, args.observatory)
+    if args.image_index is not None:
+        image_index = load_image_index(args.image_index, args.observatory)
+        print(f"Reusing the image index {args.image_index} ({len(image_index)} images, "
+              "files unchanged).", flush=True)
+    else:
+        fits_files = find_fits_files(args.images)
+        if not fits_files:
+            raise FileNotFoundError(f"No FITS files in {args.images}")
+        print(f"Indexing {len(fits_files)} image headers...", flush=True)
+        image_index = index_images(fits_files, args.observatory)
+    index_settings = dict(image_index.attrs)
 
     if args.no_asteroid_perturbers:
         settings = default_settings(
@@ -458,6 +468,7 @@ def main(argv=None):
         "catalog_attrs": json.dumps(catalog.attrs, default=str),
         "n_objects": len(catalog),
         "n_images": len(image_index),
+        "image_index_source": str(args.image_index.resolve()) if args.image_index else "indexed in this run",
         "n_failed": len(failures),
         "settings": json.dumps(asdict(settings)),
         "runtime_s": seconds,
@@ -466,7 +477,7 @@ def main(argv=None):
     args.out.parent.mkdir(parents=True, exist_ok=True)
     dataset.attrs = metadata
     dataset.to_parquet(args.out)
-    image_index.attrs = metadata
+    image_index.attrs = {**metadata, **index_settings}  # keep the index settings for reuse
     image_index.to_parquet(images_path_for(args.out))
     print(f"Wrote {len(dataset)} object-image pairs to {args.out} "
           f"({seconds / 60:.1f} min)")
