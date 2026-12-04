@@ -213,13 +213,23 @@ def _check_covariance(covariance, path):
 # ---------------------------------------------------------------------------
 
 def _solve_kepler(mean_anomaly, e):
-    """Eccentric anomaly for elliptic orbits; works for complex input (complex step)."""
-    E = mean_anomaly + e * np.sin(mean_anomaly) if np.real(e) < 0.8 else np.pi + 0 * mean_anomaly
+    """Eccentric anomaly for elliptic orbits; works for complex input (complex step).
+
+    M is first reduced to (-pi, pi] (subtracting a real multiple of 2 pi keeps
+    the complex-step part intact), and Newton starts from Danby's guess
+    E0 = M + 0.85 e sign(sin M), which converges for all M and 0 <= e < 1. The
+    stopping threshold is a few ulps of E: Newton steps cannot get smaller than
+    the round-off of E itself.
+    """
+    turns = np.round(np.real(mean_anomaly) / (2.0 * np.pi))
+    M = mean_anomaly - turns * 2.0 * np.pi
+    E = M + 0.85 * e * np.sign(np.sin(np.real(M)))
+    tolerance = 4.0 * np.finfo(float).eps * np.pi
     for _ in range(50):
-        delta = (E - e * np.sin(E) - mean_anomaly) / (1.0 - e * np.cos(E))
+        delta = (E - e * np.sin(E) - M) / (1.0 - e * np.cos(E))
         E = E - delta
-        if abs(delta) < 1e-15:
-            return E
+        if abs(delta) <= tolerance:
+            return E + turns * 2.0 * np.pi
     raise RuntimeError(f"Kepler's equation did not converge (M={mean_anomaly}, e={e})")
 
 
