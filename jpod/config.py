@@ -83,6 +83,19 @@ NONGRAV_G_PARAMS = {"alpha": 1.0, "nk": 0.0, "nm": 2.0, "nn": 5.093, "r0": 1.0}
 # projected at the exposure start, as before.
 ELLIPSE_NSIGMA = 3.0
 
+# Object-image pairs whose 3-sigma semi-major axis exceeds this [deg] are left
+# out of the dataset and listed in <out>.unconstrained.csv: there the linear
+# ellipse no longer describes where the object is (lost objects). None keeps all.
+# PROVISIONAL value, to be confirmed by the user.
+MAX_SMAA_3SIGMA_DEG = 10.0
+
+# Wall-clock limit per object for j-pod-propagate [s] (a normal object takes
+# about 1 s): an object still integrating after it (e.g. through an Earth
+# impact) is stopped and listed in <out>.failed.csv. Objects slower than
+# SLOW_OBJECT_S are named in the log.
+OBJECT_TIMEOUT_S = 600.0
+SLOW_OBJECT_S = 60.0
+
 
 def resolve_v50_catalog_dir(workdir: Path) -> Path:
     """Find the local catalog beside the checkout or in the selected workdir."""

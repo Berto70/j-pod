@@ -26,7 +26,7 @@ import os
 import platform
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError, as_completed
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from multiprocessing import get_context
@@ -39,6 +39,7 @@ import numpy as np
 import pandas as pd
 import rebound
 from astropy.time import Time
+from pebble import ProcessExpired, ProcessPool
 
 from .. import __version__
 from ..config import (
@@ -47,6 +48,9 @@ from ..config import (
     ASTEROID_EPHEMERIS,
     ELLIPSE_NSIGMA,
     MARGIN,
+    MAX_SMAA_3SIGMA_DEG,
+    OBJECT_TIMEOUT_S,
+    SLOW_OBJECT_S,
     NONGRAV_G_PARAMS,
     PLANET_EPHEMERIS,
 )
@@ -77,6 +81,7 @@ class PropagationSettings:
     nongrav_g: tuple[tuple[str, float], ...]
     margin_deg: float
     ellipse_nsigma: float
+    max_smaa_deg: float | None   # None: keep pairs whatever the ellipse size
 
 
 @dataclass(frozen=True)
@@ -260,7 +265,8 @@ def _light_time_direction(r_ast, v_ast, r_obs):
 
 
 def coarse_cut(grid, states, phi, covariance_icrs, settings):
-    """Indices of the images that the object may overlap."""
+    """Images the object may overlap: (kept indices, 3-sigma SMAA [deg] of the
+    candidate pairs dropped because their ellipse exceeds settings.max_smaa_deg)."""
     s, e = grid.start_index, grid.end_index
     rho_start = _light_time_direction(states[s, :3], states[s, 3:], grid.obs_pos_start)
     rho_end = _light_time_direction(states[e, :3], states[e, 3:], grid.obs_pos_end)
@@ -278,8 +284,11 @@ def coarse_cut(grid, states, phi, covariance_icrs, settings):
     limit = np.radians(grid.radius_deg + settings.margin_deg + smaa_deg)
     cos_start = np.sum(d_start * grid.center_unit, axis=1)
     cos_end = np.sum(d_end * grid.center_unit, axis=1)
-    keep = (cos_start >= np.cos(np.minimum(limit, np.pi))) | (cos_end >= np.cos(np.minimum(limit, np.pi)))
-    return np.flatnonzero(keep)
+    candidate = (cos_start >= np.cos(np.minimum(limit, np.pi))) | (cos_end >= np.cos(np.minimum(limit, np.pi)))
+    if settings.max_smaa_deg is None:
+        return np.flatnonzero(candidate), np.empty(0)
+    unconstrained = candidate & (smaa_deg > settings.max_smaa_deg)
+    return np.flatnonzero(candidate & ~unconstrained), smaa_deg[unconstrained]
 
 
 def _helio_ecliptic(pos_bary, vel_bary_au_d, sun_pos, sun_vel):
@@ -352,43 +361,85 @@ def _init_worker(settings, grid):
     _WORKER["ephem"] = make_ephem(settings)
 
 
+OUTPUT_COLUMNS = ["image", "designation", "orbit_type", "pha", "RA", "DEC", "RA_end", "DEC_end",
+                  "RA_cosdec_rate", "DEC_rate", "sky_speed", "SMAA_3sigma", "SMIA_3sigma",
+                  "THETA_3sigma", "LOV_PA", "H", "G", "V", "r_helio", "delta", "phase_angle", "A2_au_d2"]
+
+
 def _process_object(record):
+    """Rows of one object as columns (compact to send back), and a summary."""
     settings, grid, ephem = _WORKER["settings"], _WORKER["grid"], _WORKER["ephem"]
-    try:
-        states, phi, covariance_icrs = propagate_states(ephem, settings, record, grid.t_rel)
-        images = coarse_cut(grid, states, phi, covariance_icrs, settings)
-        return observe_object(grid, settings, record, states, phi, covariance_icrs, images), None
-    except Exception as exc:  # recorded per object; the run is marked incomplete
-        return [], (record["designation"], f"{type(exc).__name__}: {exc}")
+    started = time.perf_counter()
+    states, phi, covariance_icrs = propagate_states(ephem, settings, record, grid.t_rel)
+    images, dropped_smaa_deg = coarse_cut(grid, states, phi, covariance_icrs, settings)
+    rows = observe_object(grid, settings, record, states, phi, covariance_icrs, images)
+    columns = {name: np.array([row[name] for row in rows]) for name in OUTPUT_COLUMNS}
+    summary = {
+        "designation": record["designation"],
+        "seconds": time.perf_counter() - started,
+        "n_unconstrained_pairs": int(dropped_smaa_deg.size),
+        "unconstrained_smaa_min_deg": float(dropped_smaa_deg.min()) if dropped_smaa_deg.size else np.nan,
+        "unconstrained_smaa_max_deg": float(dropped_smaa_deg.max()) if dropped_smaa_deg.size else np.nan,
+    }
+    return columns, summary
 
 
-def run_propagation(catalog, image_index, settings, n_workers):
+def run_propagation(catalog, image_index, settings, n_workers, object_timeout_s):
+    """Propagate every object; returns (dataset, failures, unconstrained, seconds).
+
+    Each object runs under a wall-clock limit: a worker still busy after
+    object_timeout_s (e.g. an integration through an Earth impact) is stopped
+    and replaced, and the object is reported as failed, by name.
+    """
     if n_workers < 1:
         raise ValueError("n_workers must be >= 1")
     ephem = make_ephem(settings)
     grid = build_epoch_grid(ephem, image_index)
     del ephem
     records = catalog.to_dict("records")
-    rows, failures = [], []
+    parts, failures, unconstrained = [], [], []
+    n_pairs = 0
     started = time.perf_counter()
     context = get_context("spawn")  # ASSIST ephemerides hold C pointers: one per process
-    with ProcessPoolExecutor(n_workers, mp_context=context, initializer=_init_worker,
-                             initargs=(settings, grid)) as pool:
-        for k, (object_rows, failure) in enumerate(
-            pool.map(_process_object, records, chunksize=8), start=1
-        ):
-            rows.extend(object_rows)
-            if failure is not None:
-                failures.append(failure)
-                print(f"FAILED {failure[0]}: {failure[1]}", flush=True)
+    with ProcessPool(max_workers=n_workers, context=context, initializer=_init_worker,
+                     initargs=(settings, grid)) as pool:
+        futures = {pool.schedule(_process_object, args=(record,), timeout=object_timeout_s):
+                   record["designation"] for record in records}
+        for k, future in enumerate(as_completed(futures), start=1):
+            designation = futures[future]
+            try:
+                columns, summary = future.result()
+            except FutureTimeoutError:
+                failures.append((designation, f"timeout: still running after {object_timeout_s} s"))
+                print(f"FAILED {designation}: timeout after {object_timeout_s} s", flush=True)
+            except ProcessExpired as exc:
+                failures.append((designation, f"worker died (exit code {exc.exitcode})"))
+                print(f"FAILED {designation}: worker died (exit code {exc.exitcode})", flush=True)
+            except Exception as exc:  # recorded per object; the run is marked incomplete
+                failures.append((designation, f"{type(exc).__name__}: {exc}"))
+                print(f"FAILED {designation}: {type(exc).__name__}: {exc}", flush=True)
+            else:
+                if len(columns["image"]):
+                    parts.append(columns)
+                    n_pairs += len(columns["image"])
+                if summary["n_unconstrained_pairs"]:
+                    unconstrained.append(summary)
+                if summary["seconds"] > SLOW_OBJECT_S:
+                    print(f"  slow object {designation}: {summary['seconds']:.0f} s", flush=True)
             if k % 500 == 0 or k == len(records):
                 elapsed = time.perf_counter() - started
-                print(f"  {k}/{len(records)} objects, {len(rows)} object-image pairs, "
-                      f"{elapsed / 60:.1f} min", flush=True)
-    columns = ["image", "designation", "orbit_type", "pha", "RA", "DEC", "RA_end", "DEC_end",
-               "RA_cosdec_rate", "DEC_rate", "sky_speed", "SMAA_3sigma", "SMIA_3sigma",
-               "THETA_3sigma", "LOV_PA", "H", "G", "V", "r_helio", "delta", "phase_angle", "A2_au_d2"]
-    return pd.DataFrame(rows, columns=columns), failures, time.perf_counter() - started
+                print(f"  {k}/{len(records)} objects done, {n_pairs} object-image pairs, "
+                      f"{len(unconstrained)} objects with unconstrained pairs, "
+                      f"{len(failures)} failed, {elapsed / 60:.1f} min", flush=True)
+    if parts:
+        dataset = pd.DataFrame({name: np.concatenate([part[name] for part in parts])
+                                for name in OUTPUT_COLUMNS})
+    else:
+        dataset = pd.DataFrame(columns=OUTPUT_COLUMNS)
+    unconstrained_table = pd.DataFrame(
+        unconstrained, columns=["designation", "seconds", "n_unconstrained_pairs",
+                                "unconstrained_smaa_min_deg", "unconstrained_smaa_max_deg"])
+    return dataset, failures, unconstrained_table, time.perf_counter() - started
 
 
 def default_settings(planets_path=PLANET_EPHEMERIS, asteroids_path=ASTEROID_EPHEMERIS,
@@ -401,6 +452,7 @@ def default_settings(planets_path=PLANET_EPHEMERIS, asteroids_path=ASTEROID_EPHE
         nongrav_g=tuple(NONGRAV_G_PARAMS.items()),
         margin_deg=MARGIN.to_value(u.deg),
         ellipse_nsigma=ELLIPSE_NSIGMA,
+        max_smaa_deg=MAX_SMAA_3SIGMA_DEG,
     )
 
 
@@ -426,6 +478,9 @@ def main(argv=None):
     parser.add_argument("--asteroids", type=Path, default=ASTEROID_EPHEMERIS, help="sb441-n16.bsp")
     parser.add_argument("--no-asteroid-perturbers", action="store_true",
                         help="Testing only: run without SB441-N16 (recorded in the dataset metadata)")
+    parser.add_argument("--object-timeout", type=float, default=OBJECT_TIMEOUT_S,
+                        help=f"Wall-clock limit per object in seconds (default {OBJECT_TIMEOUT_S}); "
+                             "objects over it are stopped and listed in <out>.failed.csv")
     parser.add_argument("--limit", type=int, default=None,
                         help="Propagate only the first N catalog objects (for tests)")
     args = parser.parse_args(argv)
@@ -443,6 +498,10 @@ def main(argv=None):
             raise FileNotFoundError(f"No FITS files in {args.images}")
         print(f"Indexing {len(fits_files)} image headers...", flush=True)
         image_index = index_images(fits_files, args.observatory)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        index_path = images_path_for(args.out)
+        image_index.to_parquet(index_path)  # reusable with --image-index if this run stops
+        print(f"Saved the image index to {index_path}", flush=True)
     index_settings = dict(image_index.attrs)
 
     if args.no_asteroid_perturbers:
@@ -453,7 +512,8 @@ def main(argv=None):
         settings = default_settings(args.planets, args.asteroids)
     print(f"Propagating {len(catalog)} objects to {len(image_index)} images "
           f"with {args.workers} workers...", flush=True)
-    dataset, failures, seconds = run_propagation(catalog, image_index, settings, args.workers)
+    dataset, failures, unconstrained, seconds = run_propagation(
+        catalog, image_index, settings, args.workers, args.object_timeout)
 
     metadata = {
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -470,6 +530,9 @@ def main(argv=None):
         "n_images": len(image_index),
         "image_index_source": str(args.image_index.resolve()) if args.image_index else "indexed in this run",
         "n_failed": len(failures),
+        "object_timeout_s": args.object_timeout,
+        "n_objects_with_unconstrained_pairs": len(unconstrained),
+        "n_unconstrained_pairs": int(unconstrained["n_unconstrained_pairs"].sum()),
         "settings": json.dumps(asdict(settings)),
         "runtime_s": seconds,
         "uncertainty": "linear STM, ellipse at exposure start",
@@ -481,6 +544,12 @@ def main(argv=None):
     image_index.to_parquet(images_path_for(args.out))
     print(f"Wrote {len(dataset)} object-image pairs to {args.out} "
           f"({seconds / 60:.1f} min)")
+    if len(unconstrained):
+        unconstrained_path = args.out.with_suffix(".unconstrained.csv")
+        unconstrained.sort_values("designation").to_csv(unconstrained_path, index=False)
+        print(f"{len(unconstrained)} objects had {int(unconstrained['n_unconstrained_pairs'].sum())} "
+              f"object-image pairs with a 3-sigma semi-major axis > {settings.max_smaa_deg} deg; "
+              f"left out of the dataset and listed in {unconstrained_path}")
     if failures:
         failed_path = args.out.with_suffix(".failed.csv")
         pd.DataFrame(failures, columns=["designation", "error"]).to_csv(failed_path, index=False)

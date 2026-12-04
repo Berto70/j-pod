@@ -18,6 +18,7 @@ dependencies = [
     "pyarrow",
     "rebound>=4.4.11,<5",   # ASSIST 1.2.x supports REBOUND 4 only
     "assist==1.2.3",
+    "pebble",               # process pool with a per-task time limit
 ]   # JPL kernels (de440.bsp, sb441-n16.bsp) are downloaded manually: see README
 
 [project.optional-dependencies]

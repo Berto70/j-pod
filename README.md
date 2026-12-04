@@ -140,6 +140,20 @@ such file. With `--skip-unsupported` these files are left out and listed in
 `<out>.rejected.csv`. Before propagating Yarkovsky orbits, confirm the A2 unit
 of NEOCC files with `python validation/check_neocc_ngr.py 99942.ke1`.
 
+Two settings in `jpod/config.py` protect long runs:
+
+- `MAX_SMAA_3SIGMA_DEG` (10°, provisional): object-image pairs whose 3σ
+  semi-major axis is larger are left out and listed in `<out>.unconstrained.csv`
+  (designation, number of pairs, ellipse size range). For lost objects the
+  linear ellipse spans tens to thousands of degrees and no longer says where
+  the object is; without this cut they would match nearly every image.
+- `OBJECT_TIMEOUT_S` (600 s; `--object-timeout`): an object still integrating
+  after this is stopped, its worker replaced, and the object listed in
+  `<out>.failed.csv`. Objects slower than `SLOW_OBJECT_S` are named in the log.
+
+The image index is saved as soon as the headers are read, so a run that stops
+can be restarted with `--image-index` without reading them again.
+
 To rerun the propagation (e.g. after a catalog update) without reading the
 headers again, pass the image index of an earlier run instead of `--images`:
 `--image-index ephemerides/nea_ephemerides_images.parquet`. It is refused if
