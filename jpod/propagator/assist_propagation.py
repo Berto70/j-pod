@@ -298,23 +298,41 @@ def _helio_ecliptic(pos_bary, vel_bary_au_d, sun_pos, sun_vel):
             R_ICRS2ECL @ (vel_bary_au_d - sun_vel) * DAYS_PER_YEAR)
 
 
-def _covariance_ecliptic_au_yr(cov_icrs_au_d):
-    covariance = _ROT6_ECL2ICRS.T @ cov_icrs_au_d @ _ROT6_ECL2ICRS
-    scale = np.r_[np.ones(3), np.full(3, DAYS_PER_YEAR)]  # au/d -> au/yr
-    return covariance * np.outer(scale, scale)
+# Relative size of negative eigenvalues of the initial covariance accepted as
+# round-off (the catalog builder applies the same bound) and clipped to zero.
+_COV_ROUNDOFF = 1e-10
+
+
+def covariance_sqrt(covariance):
+    """S with S S^T = covariance, from its eigen-decomposition.
+
+    Recently discovered NEAs have covariances whose eigenvalues span ~14 orders
+    of magnitude, so round-off in the file values and the Kepler->Cartesian
+    Jacobian can leave the smallest one slightly negative. Those are clipped to
+    zero (within _COV_ROUNDOFF of the largest); anything more negative raises.
+    """
+    eigenvalues, eigenvectors = np.linalg.eigh(0.5 * (covariance + covariance.T))
+    scale = np.max(np.abs(eigenvalues))
+    if eigenvalues[0] < -_COV_ROUNDOFF * scale:
+        raise ValueError(
+            f"initial covariance is not positive semidefinite (min eigenvalue "
+            f"{eigenvalues[0]:.3e}, max {scale:.3e})")
+    return eigenvectors * np.sqrt(np.clip(eigenvalues, 0.0, None))
 
 
 def observe_object(grid, settings, record, states, phi, covariance_icrs, image_indices):
     rows = []
+    sqrt_cov0 = covariance_sqrt(covariance_icrs)
     for j in image_indices:
         s, e = grid.start_index[j], grid.end_index[j]
-        # Linear covariance at the exposure start.
-        cov_start = phi[s] @ covariance_icrs @ phi[s].T
+        # Linear covariance at the exposure start, as a square-root factor:
+        # P_rr(t) = (Phi_r S0)(Phi_r S0)^T, positive semidefinite by construction.
+        sqrt_rr_ecl = R_ICRS2ECL @ (phi[s][:3] @ sqrt_cov0)
         r_ast, v_ast = _helio_ecliptic(states[s, :3], states[s, 3:], grid.sun_pos[s], grid.sun_vel[s])
         r_obs, v_obs = _helio_ecliptic(grid.obs_pos_start[j], grid.obs_vel_start[j], grid.sun_pos[s], grid.sun_vel[s])
         start = compute_sky_observables(
-            r_ast, v_ast, _covariance_ecliptic_au_yr(cov_start), r_obs, v_obs, None,
-            compute_ellipse=True,
+            r_ast, v_ast, None, r_obs, v_obs, None,
+            compute_ellipse=True, position_cov_sqrt_ecl=sqrt_rr_ecl,
         )
         r_ast_e, v_ast_e = _helio_ecliptic(states[e, :3], states[e, 3:], grid.sun_pos[e], grid.sun_vel[e])
         r_obs_e, v_obs_e = _helio_ecliptic(grid.obs_pos_end[j], grid.obs_vel_end[j], grid.sun_pos[e], grid.sun_vel[e])

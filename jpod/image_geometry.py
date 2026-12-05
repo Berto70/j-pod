@@ -293,7 +293,11 @@ def ellipse_overlaps_image(x, y, a, b, angle_deg, nx, ny, n_samples=720)-> bool:
     if np.any(inside(ex, ey)):
         return True
 
-    # 3. ellipse containing the image: some corner inside the ellipse
+    # 3. ellipse containing the image: some corner inside the ellipse. A
+    #    degenerate ellipse (zero minor axis: a needle, as for very elongated
+    #    covariances) has no area and cannot contain a corner.
+    if a == 0 or b == 0:
+        return False
     cx = np.array([xmin, xmax, xmax, xmin]) - x
     cy = np.array([ymin, ymin, ymax, ymax]) - y
     u_ = cx * c + cy * s

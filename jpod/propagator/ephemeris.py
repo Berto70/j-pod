@@ -89,6 +89,7 @@ def compute_sky_observables(
     v_obs_ecl,
     v_obs_bary_icrs=None,
     compute_ellipse=True,
+    position_cov_sqrt_ecl=None,
 ):
     """Calculate astrometric ICRS positions, rates, and a 3-sigma sky ellipse.
 
@@ -96,6 +97,12 @@ def compute_sky_observables(
     aberration (same convention as JPL Horizons quantity 1 and SkyBoT/MPC).
     Target and heliocentric observer states are ecliptic J2000 in AU/AU-year.
     ``v_obs_bary_icrs`` is accepted for backward compatibility and ignored.
+
+    The position covariance can instead be given as a square-root factor
+    ``position_cov_sqrt_ecl`` (3 x k, P_rr = S S^T, ecliptic, au); then the sky
+    covariance is formed as A A^T with A = H S, which is positive semidefinite
+    by construction. Use it for very elongated covariances, where forming
+    P = Phi P0 Phi^T first loses the minor axis to round-off.
     """
     # Normalize inputs to plain arrays before applying frame matrices and derivatives.
     r_ast_ecl = np.asarray(r_ast_ecl, dtype=float)
@@ -175,18 +182,24 @@ def compute_sky_observables(
         "lov_pa": None,
     }
 
-    if compute_ellipse and P_cart_ecl is not None:
-        # Rotate only the position block; the sky ellipse is positional uncertainty.
-        P_cart_ecl = np.asarray(P_cart_ecl, dtype=float)
-        P_rr_icrs = (
-            R_ECL2ICRS @ P_cart_ecl[:3, :3] @ R_ECL2ICRS.T
-        )
+    if P_cart_ecl is not None and position_cov_sqrt_ecl is not None:
+        raise ValueError("give either P_cart_ecl or position_cov_sqrt_ecl, not both")
+    if compute_ellipse and (P_cart_ecl is not None or position_cov_sqrt_ecl is not None):
         # Map state-position errors through normalization, then onto sky angles.
         position_projection = (
             np.eye(3) - np.outer(direction_icrs, direction_icrs)
         ) / delta
         H = np.vstack((east, north)) @ position_projection
-        P_sky = (H @ P_rr_icrs @ H.T) * RAD2ARCSEC**2
+        if position_cov_sqrt_ecl is not None:
+            A = H @ (R_ECL2ICRS @ np.asarray(position_cov_sqrt_ecl, dtype=float)) * RAD2ARCSEC
+            P_sky = A @ A.T
+        else:
+            # Rotate only the position block; the sky ellipse is positional uncertainty.
+            P_cart_ecl = np.asarray(P_cart_ecl, dtype=float)
+            P_rr_icrs = (
+                R_ECL2ICRS @ P_cart_ecl[:3, :3] @ R_ECL2ICRS.T
+            )
+            P_sky = (H @ P_rr_icrs @ H.T) * RAD2ARCSEC**2
         P_sky = (P_sky + P_sky.T) / 2.0
         # Eigenvectors give the major/minor axes and their tangent-plane angles.
         eigvals, eigvecs = np.linalg.eigh(P_sky)
