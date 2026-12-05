@@ -1,0 +1,137 @@
+"""Summarize a j-pod detection run, and optionally compare it with another run.
+
+    j-pod-summary --tables output/tables --out summary/
+    j-pod-summary --tables output/tables --compare output_v2/tables \\
+        --exclude images_without_maglim.txt --out summary/
+
+Reads every <image>_results.csv in --tables and writes to --out:
+
+* all_pairs.csv   every object-image row, with an "image" column
+* per_object.csv  per NEA: number of images, expected detections (sum of
+                  P_det), largest P_det, and P(at least one detection) =
+                  1 - prod(1 - P_det), which assumes the images are independent
+* per_image.csv   per image: number of overlapping NEAs, expected detections
+
+and prints the totals and the objects that contribute most. --exclude takes a
+file with one image name per line (with or without .fz); those images are left
+out of the totals and the comparison (e.g. images without a header MAGLIM).
+--compare gives the totals of a second run over the same images, and the
+objects whose expected detections differ most.
+"""
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+SUFFIX = "_results.csv"
+
+
+def load_run(tables_dir, exclude):
+    files = sorted(Path(tables_dir).glob(f"*{SUFFIX}"))
+    if not files:
+        raise FileNotFoundError(f"No *{SUFFIX} files in {tables_dir}")
+    parts = []
+    for path in files:
+        image = path.name[: -len(SUFFIX)]
+        if image in exclude:
+            continue
+        table = pd.read_csv(path)
+        table.insert(0, "image", image)
+        parts.append(table)
+    pairs = pd.concat(parts, ignore_index=True)
+    for column in ("Name", "P_det"):
+        if column not in pairs.columns:
+            raise KeyError(f"column {column!r} missing from the result tables in {tables_dir}")
+    if pairs["P_det"].isna().any():
+        raise ValueError(f"{int(pairs['P_det'].isna().sum())} rows in {tables_dir} have no P_det")
+    return pairs, len(files)
+
+
+def per_object(pairs):
+    grouped = pairs.groupby("Name")
+    table = pd.DataFrame({
+        "sub_class": grouped["sub-class"].first() if "sub-class" in pairs else "",
+        "H": grouped["H [mag]"].first() if "H [mag]" in pairs else np.nan,
+        "n_images": grouped.size(),
+        "expected_detections": grouped["P_det"].sum(),
+        "max_P_det": grouped["P_det"].max(),
+        # P(at least one detection), assuming independent images
+        "P_at_least_one": grouped["P_det"].apply(lambda p: 1.0 - np.prod(1.0 - p.to_numpy())),
+    })
+    return table.sort_values("expected_detections", ascending=False)
+
+
+def per_image(pairs):
+    grouped = pairs.groupby("image")
+    return pd.DataFrame({
+        "n_overlapping": grouped.size(),
+        "expected_detections": grouped["P_det"].sum(),
+        "max_P_det": grouped["P_det"].max(),
+    }).sort_values("expected_detections", ascending=False)
+
+
+def read_exclude(path):
+    if path is None:
+        return set()
+    names = [line.strip() for line in Path(path).read_text().splitlines() if line.strip()]
+    return {name[:-3] if name.endswith(".fz") else name for name in names}
+
+
+def report(label, pairs, objects, n_files, n_excluded):
+    print(f"\n=== {label}: {n_files} result tables, {n_excluded} excluded")
+    print(f"object-image pairs: {len(pairs)}; images with overlapping NEAs: {pairs['image'].nunique()}; "
+          f"distinct NEAs: {len(objects)}")
+    print(f"expected detections: {pairs['P_det'].sum():.2f}")
+    print(f"NEAs with P(at least one detection) > 0.5: {(objects['P_at_least_one'] > 0.5).sum()}; "
+          f"> 0.9: {(objects['P_at_least_one'] > 0.9).sum()}")
+    print(f"pairs with P_det > 0.5: {(pairs['P_det'] > 0.5).sum()}")
+    print("\nNEAs contributing most:")
+    print(objects.head(15).to_string(float_format=lambda v: f"{v:.3g}"))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parser.add_argument("--tables", type=Path, required=True, help="Folder of <image>_results.csv")
+    parser.add_argument("--out", type=Path, required=True, help="Folder for the summary files")
+    parser.add_argument("--compare", type=Path, default=None, help="Tables folder of a second run")
+    parser.add_argument("--exclude", type=Path, default=None, help="File listing images to leave out")
+    args = parser.parse_args(argv)
+
+    exclude = read_exclude(args.exclude)
+    pairs, n_files = load_run(args.tables, exclude)
+    objects, images = per_object(pairs), per_image(pairs)
+    args.out.mkdir(parents=True, exist_ok=True)
+    pairs.to_csv(args.out / "all_pairs.csv", index=False)
+    objects.to_csv(args.out / "per_object.csv")
+    images.to_csv(args.out / "per_image.csv")
+    report(str(args.tables), pairs, objects, n_files, len(exclude))
+
+    if args.compare is not None:
+        other, n_other = load_run(args.compare, exclude)
+        other_objects = per_object(other)
+        report(str(args.compare), other, other_objects, n_other, len(exclude))
+        print("\n=== comparison (first run minus second run)")
+        print(f"expected detections: {pairs['P_det'].sum():.2f} - {other['P_det'].sum():.2f} = "
+              f"{pairs['P_det'].sum() - other['P_det'].sum():+.2f}")
+        only_first = set(pairs["image"]) - set(other["image"])
+        only_second = set(other["image"]) - set(pairs["image"])
+        print(f"images with overlapping NEAs only in the first run: {len(only_first)}, "
+              f"only in the second: {len(only_second)}")
+        diff = (objects["expected_detections"].rename("first").to_frame()
+                .join(other_objects["expected_detections"].rename("second"), how="outer")
+                .fillna(0.0))
+        diff["difference"] = diff["first"] - diff["second"]
+        diff = diff.reindex(diff["difference"].abs().sort_values(ascending=False).index)
+        diff.to_csv(args.out / "comparison_per_object.csv")
+        print(f"NEAs only in the first run: {int((diff['second'] == 0).sum())}, "
+              f"only in the second: {int((diff['first'] == 0).sum())}")
+        print("\nNEAs with the largest difference in expected detections:")
+        print(diff.head(10).to_string(float_format=lambda v: f"{v:.3g}"))
+    print(f"\nWrote all_pairs.csv, per_object.csv, per_image.csv"
+          f"{', comparison_per_object.csv' if args.compare else ''} to {args.out}")
+
+
+if __name__ == "__main__":
+    main()
