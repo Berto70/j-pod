@@ -56,7 +56,7 @@ def create_parser() -> argparse.ArgumentParser:
                         + "and MAGLIM) without reading or measuring the pixels; images whose header\n"
                         + "lacks either are measured as usual. Pixels are still read for --savefig.")
 
-    parser.add_argument("-obs", "--observatory", type=str, default=None,
+    parser.add_argument("-obs", "--observatory", type=str, default='Z32',
                         help="Fallback observatory code when header/site lookup finds none")
     parser.add_argument(
         "-e", "--ephemerides",
