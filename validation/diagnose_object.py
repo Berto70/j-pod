@@ -2,7 +2,7 @@
 
     python validation/diagnose_object.py --catalog catalog/nea_catalog.parquet \\
         --image-index ephemerides/nea_ephemerides_images.parquet --designation 2023BU \\
-        [--variants default no-variations adaptive2 no-earth-harmonics no-gr] \\
+        [--variants default no-variations adaptive1 no-earth-harmonics no-gr] \\
         [--max-seconds 300] [--chunk-days 1]
 
 For each variant the object is integrated from its catalog epoch to the
@@ -14,9 +14,9 @@ chunks where the steps pile up, and the total time and steps per variant.
 A variant stops after --max-seconds and reports how far it got.
 
 Variants:
-  default             as j-pod-propagate (forces from config, 6-7 variational particles)
+  default             as j-pod-propagate (config: forces, IAS15 mode, 6-7 variational particles)
   no-variations       without variational particles (no covariance)
-  adaptive2           IAS15 adaptive_mode = 2 (ASSIST sets mode 1)
+  adaptive1           IAS15 adaptive_mode = 1 (ASSIST's own default; slow in Earth encounters)
   no-earth-harmonics  without Earth J2-J4
   no-gr               without general relativity
 """
@@ -45,6 +45,7 @@ def build(variant, ephem, settings, record):
         sim.add(x=state_bary[0], y=state_bary[1], z=state_bary[2],
                 vx=state_bary[3], vy=state_bary[4], vz=state_bary[5])
         extras = assist.Extras(sim, ephem)
+        sim.ri_ias15.adaptive_mode = settings.ias15_adaptive_mode
         extras.forces = list(settings.forces)
         extras.gr_eih_sources = settings.gr_eih_sources
         for name, value in settings.nongrav_g:
@@ -53,8 +54,8 @@ def build(variant, ephem, settings, record):
             extras.particle_params = np.array([0.0, float(record["A2_au_d2"]), 0.0])
     else:
         sim, extras = ap._new_simulation(ephem, settings, t0, state_bary, record, nd)
-    if variant == "adaptive2":
-        sim.ri_ias15.adaptive_mode = 2
+    if variant == "adaptive1":
+        sim.ri_ias15.adaptive_mode = 1
     return sim, extras, t0
 
 
@@ -116,7 +117,7 @@ def main():
     parser.add_argument("--catalog", required=True)
     parser.add_argument("--image-index", required=True, help="<dataset>_images.parquet (for the epoch range)")
     parser.add_argument("--designation", required=True)
-    parser.add_argument("--variants", nargs="+", default=["default", "no-variations", "adaptive2",
+    parser.add_argument("--variants", nargs="+", default=["default", "no-variations", "adaptive1",
                                                          "no-earth-harmonics", "no-gr"])
     parser.add_argument("--max-seconds", type=float, default=300.0, help="per variant")
     parser.add_argument("--chunk-days", type=float, default=1.0)

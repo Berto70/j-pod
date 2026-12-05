@@ -74,6 +74,15 @@ ASSIST_FORCES = (
 # ASSIST Apophis reference test uses 11 (Sun, planets, Moon, Pluto).
 ASSIST_GR_EIH_SOURCES = 11
 
+# IAS15 timestep control. assist.Extras() resets REBOUND to the original IAS15
+# criterion (adaptive_mode 1), which during Earth encounters at 1e5-3e5 km
+# collapses to ~0.1 s steps (~1e6 steps per day: the slow and timed-out objects
+# of the first full run, e.g. 2020 CD3, 2023 BU, 2018 SD2). Mode 2 (Pham, Rein &
+# Spiegel 2024; REBOUND's default since v4) completes those objects in ~2 s.
+# Against a reference with a 1000x tighter tolerance, mode 2 is accurate to
+# 0.12 km (Ganymed, 9.6 yr) and 0.006 km (synthetic 90,000 km encounter).
+IAS15_ADAPTIVE_MODE = 2
+
 # Non-gravitational transverse acceleration A2 * g(r), with
 # g(r) = alpha (r/r0)^-nm (1 + (r/r0)^nn)^-nk. These values give g = (1 au / r)^2,
 # the OrbFit Yarkovsky model with yark_exp = 2 (yark_pert.f90).

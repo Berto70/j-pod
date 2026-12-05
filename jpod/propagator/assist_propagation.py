@@ -47,6 +47,7 @@ from ..config import (
     ASSIST_GR_EIH_SOURCES,
     ASTEROID_EPHEMERIS,
     ELLIPSE_NSIGMA,
+    IAS15_ADAPTIVE_MODE,
     MARGIN,
     MAX_SMAA_3SIGMA_DEG,
     OBJECT_TIMEOUT_S,
@@ -82,6 +83,7 @@ class PropagationSettings:
     margin_deg: float
     ellipse_nsigma: float
     max_smaa_deg: float | None   # None: keep pairs whatever the ellipse size
+    ias15_adaptive_mode: int     # set after assist.Extras(), which resets it to 1
 
 
 @dataclass(frozen=True)
@@ -191,6 +193,7 @@ def _new_simulation(ephem, settings, t0, state_bary, record, nd):
         sim.add_variation(testparticle=0)  # zero initial state; driven by dA2 = 1
 
     extras = assist.Extras(sim, ephem)
+    sim.ri_ias15.adaptive_mode = settings.ias15_adaptive_mode  # after Extras(): it resets the mode
     extras.forces = list(settings.forces)
     extras.gr_eih_sources = settings.gr_eih_sources
     for name, value in settings.nongrav_g:
@@ -471,6 +474,7 @@ def default_settings(planets_path=PLANET_EPHEMERIS, asteroids_path=ASTEROID_EPHE
         margin_deg=MARGIN.to_value(u.deg),
         ellipse_nsigma=ELLIPSE_NSIGMA,
         max_smaa_deg=MAX_SMAA_3SIGMA_DEG,
+        ias15_adaptive_mode=IAS15_ADAPTIVE_MODE,
     )
 
 
