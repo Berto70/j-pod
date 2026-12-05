@@ -4,7 +4,14 @@ Run `j-pod-catalog` (NEOCC .ke1 -> orbit catalog) and `j-pod-propagate`
 (catalog -> ephemerides at every image epoch, with ASSIST) first.
 """
 import argparse
+import contextlib
+import sys
+import time
+from concurrent.futures import as_completed
+from multiprocessing import get_context
 from pathlib import Path
+
+from pebble import ProcessExpired, ProcessPool
 
 import numpy as np
 
@@ -75,7 +82,26 @@ def pipeline(
           f"parity = {parity:+d}"
           )
     print()
-    # 2.2 Measure the image properties: background, FWHM, detected stars, and aperture fluxes.
+    # 2.2 NEAs predicted near this image by the precomputed ASSIST propagation
+    #    (coarse cut already applied); the exposure times are checked against it.
+    table = ephemerides.table_for_image(
+        Path(fits_file).name, info.start_obs, info.end_obs
+    )
+    print(f"{len(table)} NEAs from the ephemeris dataset are near this field.")
+    if len(table) == 0:
+        return {"near": 0, "overlap": 0, "expected": 0.0}
+    n_near = len(table)
+
+    # 2.3 Keep image-overlapping objects (start/end position or 3-sigma ellipse).
+    #    Needs only the WCS, so it runs before the costly image measurement:
+    #    an image with no overlapping NEA is not measured (it writes no table).
+    add_ellipse_image_angle(table, info.wcs)
+    table = filter_in_image(table, info)
+    print(f"\n{len(table)} objects overlap the image.")
+    if len(table) == 0:
+        return {"near": n_near, "overlap": 0, "expected": 0.0}
+
+    # 3.1 Measure the image properties: background, FWHM, detected stars, and aperture fluxes.
     measurements = measure_image(info)
     for line in describe_units(info):
         print(line)
@@ -105,7 +131,7 @@ def pipeline(
             "profiles. Continuing without trailing-loss correction and using "
             "--vlim."
         )
-    # 2.3 Determine the limiting magnitude for the image, either from the header or by estimating it from the image itself (if ZP is present or the image is in V-filter).
+    # 3.2 Determine the limiting magnitude for the image, either from the header or by estimating it from the image itself (if ZP is present or the image is in V-filter).
     m_lim =info.header_lim_mag
     v_lim = args.vlim
     if m_lim is not None:
@@ -179,18 +205,7 @@ def pipeline(
             )
     print()
 
-    # 3. NEAs predicted near this image by the precomputed ASSIST propagation
-    #    (coarse cut already applied); the exposure times are checked against it.
-    table = ephemerides.table_for_image(
-        Path(fits_file).name, info.start_obs, info.end_obs
-    )
-    print(f"{len(table)} NEAs from the ephemeris dataset are near this field.")
-    if len(table) == 0:
-        return
-
-    # 4. Keep image-overlapping objects (start/end position or 3-sigma ellipse).
-    add_ellipse_image_angle(table, info.wcs)
-    table = filter_in_image(table, info)
+    # 4. Trail length and trailing loss (need the measured FWHM).
     compute_trail_length(info, table)
     add_trailing_loss(table, fwhm_pixels, a=0.42, b=0.0)  # detection loss with a PSF-like filter
     if fwhm_pixels is None:
@@ -198,9 +213,6 @@ def pipeline(
             "Trailing-loss correction unavailable; magnitude probabilities "
             "will use the unadjusted V magnitude."
         )
-    print(f"\n{len(table)} objects overlap the image.")
-    if len(table) == 0:
-        return
 
     # 5. Combine positional and magnitude probabilities into the final score.
     add_detection_probability(table, info, v_lim, m_lim, args.sigmav)
@@ -267,12 +279,83 @@ def pipeline(
     if args.printtable:
         print("\n--- Complete target results ---")
         table[OUTPUT_COLUMNS].pprint_all()
+    return {"near": n_near, "overlap": len(table),
+            "expected": float(np.nansum(table["P_det"]))}
+
+
+# ---------------------------------------------------------------------------
+# One image per worker process
+# ---------------------------------------------------------------------------
+_WORKER = {}
+
+
+def _init_worker(ephemeris_path, allow_incomplete):
+    import matplotlib
+    matplotlib.use("Agg")  # no display in worker processes
+    _WORKER["ephemerides"] = load_ephemeris_dataset(ephemeris_path, allow_incomplete)
+
+
+def _process_image(fits_file, args, output_dir):
+    """Run the pipeline on one image; its printed report goes to logs/<image>.log."""
+    log_path = output_dir / "logs" / f"{Path(fits_file).stem}.log"
+    with open(log_path, "w") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+        print(f"Processing {fits_file}...")
+        return pipeline(fits_file, args, output_dir, _WORKER["ephemerides"])
+
+
+def run_parallel(fits_files, args, output_dir, workdir):
+    """Process images in parallel. Each image's report is written to
+    <output_dir>/logs/<image>.log; an image that fails is listed in
+    <output_dir>/failed_images.csv (with its error) and the others go on;
+    the command then exits with status 1."""
+    (output_dir / "logs").mkdir(exist_ok=True)
+    ephemeris_path = resolve_path(args.ephemerides, workdir)
+    failures, expected_total, n_with_overlap = [], 0.0, 0
+    started = time.perf_counter()
+    print(f"Processing {len(fits_files)} images with {args.workers} workers; "
+          f"reports in {output_dir / 'logs'}", flush=True)
+    with ProcessPool(max_workers=args.workers, context=get_context("spawn"),
+                     initializer=_init_worker,
+                     initargs=(ephemeris_path, args.allow_incomplete_ephemerides)) as pool:
+        futures = {pool.schedule(_process_image, args=(f, args, output_dir)): f for f in fits_files}
+        for k, future in enumerate(as_completed(futures), start=1):
+            name = Path(futures[future]).name
+            try:
+                summary = future.result()
+            except ProcessExpired as exc:  # e.g. killed for lack of memory
+                failures.append((name, f"worker died (exit code {exc.exitcode})"))
+                print(f"FAILED {name}: worker died (exit code {exc.exitcode}); "
+                      "out of memory? use fewer --workers", flush=True)
+            except Exception as exc:
+                failures.append((name, f"{type(exc).__name__}: {exc}"))
+                print(f"FAILED {name}: {type(exc).__name__}: {exc}", flush=True)
+            else:
+                if summary["overlap"]:
+                    n_with_overlap += 1
+                    expected_total += summary["expected"]
+            if k % 100 == 0 or k == len(fits_files):
+                print(f"  {k}/{len(fits_files)} images, {n_with_overlap} with overlapping NEAs, "
+                      f"{len(failures)} failed, {(time.perf_counter() - started) / 60:.1f} min",
+                      flush=True)
+    print(f"Expected number of detections, all images: {expected_total:.2f}")
+    if failures:
+        failed_path = output_dir / "failed_images.csv"
+        with open(failed_path, "w") as handle:
+            handle.write("image,error\n")
+            for name, error in failures:
+                handle.write(f"{name},\"{error.replace(chr(34), chr(39))}\"\n")
+        print(f"ERROR: {len(failures)} images failed (see {failed_path}).")
+        sys.exit(1)
+
+
 
 def main():
 
     args = create_parser().parse_args()
 
     workdir = args.workdir.resolve() if args.workdir else Path.cwd()
+    if args.workers < 1:
+        raise ValueError("--workers must be >= 1")
     ephemerides = load_ephemeris_dataset(
         resolve_path(args.ephemerides, workdir), args.allow_incomplete_ephemerides
     )
@@ -298,10 +381,13 @@ def main():
         print(f"No FITS files found in {fits_dir}")
         return
 
-    for fits_file in fits_files:
-        print(f"\nProcessing {fits_file}...")
-        pipeline(fits_file, args, output_dir, ephemerides)
-        print("")
+    if args.workers == 1:
+        for fits_file in fits_files:
+            print(f"\nProcessing {fits_file}...")
+            pipeline(fits_file, args, output_dir, ephemerides)
+            print("")
+        return
+    run_parallel(fits_files, args, output_dir, workdir)
 
 if __name__ == "__main__":
     main()

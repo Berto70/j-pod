@@ -48,6 +48,9 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("-f", "--file", type=Path, default=None, help="FITS file name with extension. Use if you want to process a single file.\n"
                         +"Default parent directory is the data directory")
     parser.add_argument("--output_dir", type=Path, default=None, help="Output directory")
+    parser.add_argument("-j", "--workers", type=int, default=1,
+                        help="Images processed in parallel (default 1). Each full T80Cam image\n"
+                        + "needs ~5.5 GB of memory: use at most (free RAM in GB) / 6")
 
     parser.add_argument("-obs", "--observatory", type=str, default=None,
                         help="Fallback observatory code when header/site lookup finds none")
