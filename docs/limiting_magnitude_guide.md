@@ -1,7 +1,7 @@
 ---
 title: "Understanding Image Limiting Magnitude"
 subtitle: "A beginner's guide to CCD images, photometry, and the J-POD implementation"
-date: "2 December 2026"
+date: "6 December 2026"
 toc-title: "Contents"
 ---
 
@@ -239,8 +239,8 @@ images explicitly identified as V band because the local ASTAP V50 catalog is
 being used for Johnson V magnitudes.
 
 **Implemented:** for images whose header contains `MAGLIM` (J-VAR rSDSS
-images prepared with `edit_jvar_header.py`), the header depth is used
-directly, with the fixed asteroid color offset described above.
+images prepared with `jpod/helpers/edit_jvar_header.py`), the header depth is
+used directly, with the fixed asteroid color offset described above.
 
 **Not implemented:** catalog calibration in R or Sloan bands, calibrated
 filter transformations, or object-specific asteroid colors. Non-V images
@@ -446,8 +446,9 @@ still needs checking against each instrument's software documentation.
 
 ## Current zero-point procedure
 
-For each image whose header does not contain `MAGLIM`, the current
-pipeline:
+For each image whose header does not contain `MAGLIM` and that at least one
+NEA from the ephemeris dataset overlaps (images without one are not measured
+at all), the current pipeline:
 
 1. Loads pixels, WCS, exposure, filter, and selected header metadata.
 2. Measures background, FWHM, candidate star profiles, and aperture fluxes
@@ -590,7 +591,11 @@ magnitude. Changing the threshold from 5 to 3 makes the limit fainter by
 ## How the limit is used
 
 If the header contains `MAGLIM`, that value is used and no zero point or
-sky-noise limit is computed. Otherwise, for V-band images with an available
+sky-noise limit is computed. The image is still measured to obtain the FWHM
+for the trailing loss, unless `--header-only` is given and the header also
+has a usable FWHM; then the pixels are not read (except for `--savefig`) and
+the header FWHM is used without being checked against the image.
+Otherwise, for V-band images with an available
 zero point, recognized image units, a usable background, and (for ADU/DN) a
 valid gain, the calculated value replaces `--vlim` for the
 detection-probability calculation and plots. If those conditions are not
@@ -613,7 +618,10 @@ make the image limit a local map of sensitivity.
   `MAGLIM`, selected zero-point and FWHM keywords, saturation level, gain
   keywords, and BUNIT/unit-related comments.
 - A header `MAGLIM` takes precedence over any computed limit and is compared
-  with asteroid magnitudes shifted by a fixed \(r - V = -0.23\) mag.
+  with asteroid magnitudes shifted by a fixed \(r - V = -0.23\) mag. With
+  `--header-only`, images whose header has both `MAGLIM` and a usable FWHM
+  are not read or measured.
+- Images that no NEA of the ephemeris dataset overlaps are not measured.
 - Explicit integrated ADU/DN, integrated electrons, ADU/DN/s, and electrons/s
   image units are distinguished. Ambiguous or conflicting unit metadata does
   not trigger a guessed automatic limit.
@@ -845,5 +853,5 @@ These sources provide additional detail and define relevant data standards:
    arXiv:2408.07474 (DePhOCUS), to be confirmed.
 
 The code behavior described here was checked against J-POD version 0.5.0
-(commit `5d9c9a3`) on 2 December 2026. External catalog products and documentation can change;
+(branch `dev_gb_nea`, commit `db5d200`) on 6 December 2026. External catalog products and documentation can change;
 check their current release notes before relying on catalog details.
