@@ -49,8 +49,12 @@ def create_parser() -> argparse.ArgumentParser:
                         +"Default parent directory is the data directory")
     parser.add_argument("--output_dir", type=Path, default=None, help="Output directory")
     parser.add_argument("-j", "--workers", type=int, default=1,
-                        help="Images processed in parallel (default 1). Each full T80Cam image\n"
-                        + "needs ~5.5 GB of memory: use at most (free RAM in GB) / 6")
+                        help="Images processed in parallel (default 1). A measured full T80Cam image\n"
+                        + "needs ~5.5 GB of memory: use at most (free RAM in GB) / 6, unless --header-only")
+    parser.add_argument("--header-only", action="store_true", default=False,
+                        help="Take the FWHM and the limiting magnitude from the header (FWHM keyword\n"
+                        + "and MAGLIM) without reading or measuring the pixels; images whose header\n"
+                        + "lacks either are measured as usual. Pixels are still read for --savefig.")
 
     parser.add_argument("-obs", "--observatory", type=str, default=None,
                         help="Fallback observatory code when header/site lookup finds none")

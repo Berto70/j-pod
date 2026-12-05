@@ -66,8 +66,10 @@ def pipeline(
     prefix = Path(fits_file).stem
     # 1. Load the FITS image and resolve its WCS, observatory code, and times
     #    (the same resolution the image index of j-pod-propagate used).
+    # With --header-only the pixels are read only if plots are requested.
     info = load_image(
-        fits_file, args.observatory, TIME_REFERENCE, DATE_OBS, OBSCODES_JSON
+        fits_file, args.observatory, TIME_REFERENCE, DATE_OBS, OBSCODES_JSON,
+        read_data=not args.header_only or args.savefig,
     )
 
     # 2.1 Report the resolved image centre, observation interval, and orientation.
@@ -101,8 +103,24 @@ def pipeline(
     if len(table) == 0:
         return {"near": n_near, "overlap": 0, "expected": 0.0}
 
-    # 3.1 Measure the image properties: background, FWHM, detected stars, and aperture fluxes.
-    measurements = measure_image(info)
+    # 3.1 Image properties. With --header-only, and when the header gives both the
+    #     FWHM and the limiting magnitude, they are taken from the header and the
+    #     pixels are not measured. Otherwise: measure background, FWHM, stars and
+    #     aperture fluxes (the header FWHM is then checked against the image).
+    header_fwhm_usable = (
+        info.header_fwhm is not None
+        and np.isfinite(info.header_fwhm)
+        and info.header_fwhm > 0
+    )
+    header_only = args.header_only and header_fwhm_usable and info.header_lim_mag is not None
+    if args.header_only and not header_only:
+        print("--header-only: the header lacks a usable FWHM or limiting magnitude; "
+              "measuring the image instead.")
+        if info.data is None:
+            info = load_image(
+                fits_file, args.observatory, TIME_REFERENCE, DATE_OBS, OBSCODES_JSON
+            )
+    measurements = None if header_only else measure_image(info)
     for line in describe_units(info):
         print(line)
     if info.header_fwhm is not None:
@@ -117,12 +135,16 @@ def pipeline(
         )
     else:
         print("Header FWHM: unavailable")
-    if measurements.measured_fwhm_pixels is not None:
-        print(
-            f"Image-measured FWHM: "
-            f"{measurements.measured_fwhm_pixels:.2f} pixels"
-        )
-    fwhm_pixels = measurements.fwhm_pixels
+    if header_only:
+        print("Image not measured (--header-only): FWHM and limiting magnitude from the header.")
+        fwhm_pixels = float(info.header_fwhm)
+    else:
+        if measurements.measured_fwhm_pixels is not None:
+            print(
+                f"Image-measured FWHM: "
+                f"{measurements.measured_fwhm_pixels:.2f} pixels"
+            )
+        fwhm_pixels = measurements.fwhm_pixels
     if fwhm_pixels is not None:
         print(f"FWHM used for analysis: {fwhm_pixels:.2f} pixels")
     else:
