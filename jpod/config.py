@@ -96,7 +96,7 @@ ELLIPSE_NSIGMA = 3.0
 # out of the dataset and listed in <out>.unconstrained.csv: there the linear
 # ellipse no longer describes where the object is (lost objects). None keeps all.
 # PROVISIONAL value, to be confirmed by the user.
-MAX_SMAA_3SIGMA_DEG = 10.0
+MAX_SMAA_3SIGMA_DEG = 30.0
 
 # Wall-clock limit per object for j-pod-propagate [s] (a normal object takes
 # about 1 s): an object still integrating after it (e.g. through an Earth
