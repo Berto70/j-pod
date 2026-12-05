@@ -29,6 +29,7 @@ validation = ["astroquery", "sbpy"]   # validation/ scripts only (JPL Horizons, 
 j-pod = "jpod.main:main"
 j-pod-catalog = "jpod.catalog.build:main"
 j-pod-propagate = "jpod.propagator.assist_propagation:main"
+j-pod-summary = "jpod.summarize:main"
 
 [tool.setuptools.packages.find]
 include = ["jpod", "jpod.*"]
