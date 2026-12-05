@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "j-pod"
-version = "0.5.0"
+version = "0.6.0"
 description = "Detection probability of NEAs in FITS images from NEOCC orbits propagated with ASSIST."
 requires-python = ">=3.10"
 

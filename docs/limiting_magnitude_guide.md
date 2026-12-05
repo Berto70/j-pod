@@ -10,7 +10,7 @@ toc-title: "Contents"
 # How to use this guide {.unnumbered}
 
 This guide explains how an astronomical image can be assigned a limiting
-magnitude, how J-POD (version 0.5.0) obtains one, and what must be verified
+magnitude, how J-POD (version 0.6.0) obtains one, and what must be verified
 before that value can be considered robust across many images.
 It is intended as a reference: terms are introduced before they are used, and
 the current implementation is distinguished from future work.

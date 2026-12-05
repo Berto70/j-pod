@@ -1,6 +1,6 @@
 # J-POD
 
-J-POD (version 0.5.0, branch `dev_gb_nea`) estimates, for each near-Earth
+J-POD (version 0.6.0, branch `dev_gb_nea`) estimates, for each near-Earth
 asteroid (NEA) predicted to lie in an astronomical FITS image, the probability
 that it is detectable in that image. It runs in three stages, followed by an
 optional summary:
