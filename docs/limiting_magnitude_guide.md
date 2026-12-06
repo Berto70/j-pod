@@ -592,9 +592,11 @@ magnitude. Changing the threshold from 5 to 3 makes the limit fainter by
 
 If the header contains `MAGLIM`, that value is used and no zero point or
 sky-noise limit is computed. The image is still measured to obtain the FWHM
-for the trailing loss, unless `--header-only` is given and the header also
-has a usable FWHM; then the pixels are not read (except for `--savefig`) and
-the header FWHM is used without being checked against the image.
+for the trailing loss, unless `--header-only` is given; then the pixels are
+not read (except for `--savefig`) and the header FWHM is used without being
+checked against the image. With `--header-only`, an image whose header lacks
+the FWHM, `MAGLIM` or a zero point is skipped and listed in
+`skipped_images.csv` instead.
 Otherwise, for V-band images with an available
 zero point, recognized image units, a usable background, and (for ADU/DN) a
 valid gain, the calculated value replaces `--vlim` for the
@@ -618,9 +620,10 @@ make the image limit a local map of sensitivity.
   `MAGLIM`, selected zero-point and FWHM keywords, saturation level, gain
   keywords, and BUNIT/unit-related comments.
 - A header `MAGLIM` takes precedence over any computed limit and is compared
-  with asteroid magnitudes shifted by a fixed \(r - V = -0.23\) mag. With
-  `--header-only`, images whose header has both `MAGLIM` and a usable FWHM
-  are not read or measured.
+  with asteroid magnitudes shifted by the colour of the image's filter
+  (`V_MINUS_FILTER`; rSDSS: \(r - V = -0.23\) mag). With `--header-only`,
+  images are not read or measured; those whose header lacks the FWHM,
+  `MAGLIM` or a zero point are skipped and listed in `skipped_images.csv`.
 - Images that no NEA of the ephemeris dataset overlaps are not measured.
 - Explicit integrated ADU/DN, integrated electrons, ADU/DN/s, and electrons/s
   image units are distinguished. Ambiguous or conflicting unit metadata does

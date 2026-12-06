@@ -141,8 +141,11 @@ j-pod-propagate --catalog catalog/nea_catalog.parquet --images data/ \
 # 3. Detection probabilities, image by image
 j-pod -e ephemerides/nea_ephemerides.parquet
 j-pod -e ephemerides/nea_ephemerides.parquet -f image.fz --savefig --printtable
-#    in parallel, with FWHM and MAGLIM from the header where both are present
+#    in parallel, with FWHM and MAGLIM from the header; images with an incomplete
+#    header are skipped and listed in output/skipped_images.csv
 j-pod -e ephemerides/nea_ephemerides.parquet -j 8 --header-only
+#    after inspecting them: process the skipped images (measured; --vlim as limit)
+j-pod -e ephemerides/nea_ephemerides.parquet -j 3 --image-list output/skipped_images.csv
 
 # 4. Totals over all images (optional)
 j-pod-summary --tables output/tables --out summary/
@@ -222,9 +225,10 @@ command exits with status 1, and `j-pod` refuses the dataset unless
 | `-w`, `--workdir` | current directory | Working directory used to resolve relative paths |
 | `-d`, `--dir` | `<workdir>/data` | Directory containing the input images |
 | `-f`, `--file` | all images in `--dir` | Single image to process (relative to `--dir`) |
+| `--image-list` | | Process only the images named in this file (one per line, or a CSV with an `image` column such as `skipped_images.csv`); they must be in `--dir` |
 | `--output_dir` | `<workdir>/output` | Output directory |
 | `-j`, `--workers` | 1 | Images processed in parallel. A measured full T80Cam image needs ~5.5 GB of memory: use at most (free RAM in GB) / 6, unless `--header-only` |
-| `--header-only` | off | Take the FWHM and the limiting magnitude from the header (FWHM card and `MAGLIM`) without reading or measuring the pixels; images whose header lacks either are measured as usual. Pixels are still read for `--savefig` |
+| `--header-only` | off | Take the FWHM and the limiting magnitude from the header (FWHM card and `MAGLIM`) without reading or measuring the pixels. Images whose header lacks a usable FWHM, `MAGLIM`, a zero point (`ZP`, `MAGZERO` or `PHOTZP`) or a `V_MINUS_FILTER` colour for its filter are skipped and listed, with what is missing, in `<output_dir>/skipped_images.csv`. Pixels are still read for `--savefig` |
 | `-obs`, `--observatory` | Z32 | Fallback MPC observatory code, used only if neither the header nor the site lookup yields one (`OBSERVATORY_FALLBACK` in `jpod/config.py`, shared with `j-pod-index` and `j-pod-propagate`) |
 | `-e`, `--ephemerides` | (required) | Ephemeris dataset from `j-pod-propagate` |
 | `--allow-incomplete-ephemerides` | off | Accept a dataset in which some objects failed to propagate |
@@ -250,8 +254,9 @@ The limiting magnitude used for `P_mag` is selected in this order:
 
 1. a header `MAGLIM` card, compared with the predicted asteroid magnitude
    after the colour offset of the image's filter (`V_MINUS_FILTER`; rSDSS:
-   r − V = −0.23 mag; Section 6 of the pipeline guide); with `--header-only` and a usable header FWHM, the image pixels
-   are then not measured at all;
+   r − V = −0.23 mag; Section 6 of the pipeline guide); with `--header-only`
+   the image pixels are then not measured at all (images whose header lacks
+   the FWHM, `MAGLIM` or a zero point are skipped and listed);
 2. for images identified as V band, a sky-Poisson estimate in a 3″-diameter
    aperture at the `--snr` threshold, using a header or V50-derived zero
    point;

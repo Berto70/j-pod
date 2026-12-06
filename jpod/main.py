@@ -14,6 +14,7 @@ from pathlib import Path
 from pebble import ProcessExpired, ProcessPool
 
 import numpy as np
+import pandas as pd
 
 from .image_geometry import (
     add_ellipse_image_angle,
@@ -36,6 +37,7 @@ from .config import (
     TIME_REFERENCE,
     TRAILING_LOSS_A,
     TRAILING_LOSS_B,
+    V_MINUS_FILTER,
     ZOOM_HALF_SIZE,
     ZOOM_OBJECTS,
     resolve_v50_catalog_dir,
@@ -64,6 +66,15 @@ def pipeline(
         fits_file, args.observatory, TIME_REFERENCE, DATE_OBS, OBSCODES_JSON,
         read_data=not args.header_only or args.savefig,
     )
+
+    # 1.1 --header-only needs the FWHM, MAGLIM, a zero point and the colour of the
+    #     image's filter. An image without them is skipped (listed in
+    #     skipped_images.csv), to be inspected and processed later.
+    if args.header_only:
+        missing = missing_header_values(info)
+        if missing:
+            print(f"--header-only: skipped, the header lacks {'; '.join(missing)}.")
+            return {"near": 0, "overlap": 0, "expected": 0.0, "skipped": "; ".join(missing)}
 
     # 2.1 Report the resolved image centre, observation interval, and orientation.
     print(f"\nObservatory code: {info.observatory_code} ({info.obs_code_source})\n")
@@ -97,23 +108,11 @@ def pipeline(
     if len(table) == 0:
         return {"near": n_near, "overlap": 0, "expected": 0.0}
 
-    # 3.1 Image properties. With --header-only, and when the header gives both the
-    #     FWHM and the limiting magnitude, they are taken from the header and the
-    #     pixels are not measured. Otherwise: measure background, FWHM, stars and
-    #     aperture fluxes (the header FWHM is then checked against the image).
-    header_fwhm_usable = (
-        info.header_fwhm is not None
-        and np.isfinite(info.header_fwhm)
-        and info.header_fwhm > 0
-    )
-    header_only = args.header_only and header_fwhm_usable and info.header_lim_mag is not None
-    if args.header_only and not header_only:
-        print("--header-only: the header lacks a usable FWHM or limiting magnitude; "
-              "measuring the image instead.")
-        if info.data is None:
-            info = load_image(
-                fits_file, args.observatory, TIME_REFERENCE, DATE_OBS, OBSCODES_JSON
-            )
+    # 3.1 Image properties. With --header-only (header checked in 1.1) the FWHM
+    #     and the limiting magnitude are taken from the header and the pixels are
+    #     not measured. Otherwise: measure background, FWHM, stars and aperture
+    #     fluxes (the header FWHM is then checked against the image).
+    header_only = args.header_only
     measurements = None if header_only else measure_image(info)
     for line in describe_units(info):
         print(line)
@@ -264,6 +263,39 @@ def pipeline(
             "expected": float(np.nansum(table["P_det"]))}
 
 
+def missing_header_values(info):
+    """What --header-only needs and the header lacks (empty list: complete)."""
+    missing = []
+    if info.header_fwhm is None or not np.isfinite(info.header_fwhm) or info.header_fwhm <= 0:
+        missing.append("a usable FWHM")
+    if info.header_lim_mag is None:
+        missing.append("MAGLIM")
+    if not info.header_zero_points:
+        missing.append("a zero point (ZP, MAGZERO or PHOTZP)")
+    if info.filter_name not in V_MINUS_FILTER:
+        missing.append(f"a V - m colour for filter {info.filter_name!r} (V_MINUS_FILTER)")
+    return missing
+
+
+def write_skipped(output_dir, skipped):
+    """List the images skipped by --header-only, with what their header lacks."""
+    path = output_dir / "skipped_images.csv"
+    pd.DataFrame(sorted(skipped), columns=["image", "missing"]).to_csv(path, index=False)
+    if skipped:
+        print(f"{len(skipped)} images skipped (incomplete header), listed in {path}; "
+              "after inspection, process them with --image-list.")
+    return path
+
+
+def read_image_list(path):
+    """Image names from a text file (one per line) or a CSV with an 'image'
+    column, such as skipped_images.csv."""
+    path = Path(path)
+    if path.suffix == ".csv":
+        return list(pd.read_csv(path, dtype={"image": str})["image"])
+    return [line.strip() for line in path.read_text().splitlines() if line.strip()]
+
+
 # ---------------------------------------------------------------------------
 # One image per worker process
 # ---------------------------------------------------------------------------
@@ -291,7 +323,7 @@ def run_parallel(fits_files, args, output_dir, workdir):
     the command then exits with status 1."""
     (output_dir / "logs").mkdir(exist_ok=True)
     ephemeris_path = resolve_path(args.ephemerides, workdir)
-    failures, expected_total, n_with_overlap = [], 0.0, 0
+    failures, skipped, expected_total, n_with_overlap = [], [], 0.0, 0
     started = time.perf_counter()
     print(f"Processing {len(fits_files)} images with {args.workers} workers; "
           f"reports in {output_dir / 'logs'}", flush=True)
@@ -311,6 +343,8 @@ def run_parallel(fits_files, args, output_dir, workdir):
                 failures.append((name, f"{type(exc).__name__}: {exc}"))
                 print(f"FAILED {name}: {type(exc).__name__}: {exc}", flush=True)
             else:
+                if "skipped" in summary:
+                    skipped.append((name, summary["skipped"]))
                 if summary["overlap"]:
                     n_with_overlap += 1
                     expected_total += summary["expected"]
@@ -319,6 +353,8 @@ def run_parallel(fits_files, args, output_dir, workdir):
                       f"{len(failures)} failed, {(time.perf_counter() - started) / 60:.1f} min",
                       flush=True)
     print(f"Expected number of detections, all images: {expected_total:.2f}")
+    if args.header_only:
+        write_skipped(output_dir, skipped)
     if failures:
         failed_path = output_dir / "failed_images.csv"
         with open(failed_path, "w") as handle:
@@ -346,17 +382,31 @@ def main():
     (output_dir / "plots").mkdir(exist_ok=True)
     (output_dir / "tables").mkdir(exist_ok=True)
 
-    fits_files = [fits_dir / args.file] if args.file else find_fits_files(fits_dir)
+    if args.file:
+        fits_files = [fits_dir / args.file]
+    elif args.image_list:
+        fits_files = [fits_dir / name for name in read_image_list(resolve_path(args.image_list, workdir))]
+        absent = [str(path) for path in fits_files if not path.is_file()]
+        if absent:
+            raise FileNotFoundError(f"{len(absent)} listed images are not in {fits_dir}: "
+                                    + ", ".join(absent[:20]))
+    else:
+        fits_files = find_fits_files(fits_dir)
 
     if not fits_files:
         print(f"No FITS files found in {fits_dir}")
         return
 
     if args.workers == 1:
+        skipped = []
         for fits_file in fits_files:
             print(f"\nProcessing {fits_file}...")
-            pipeline(fits_file, args, output_dir, ephemerides)
+            summary = pipeline(fits_file, args, output_dir, ephemerides)
+            if "skipped" in summary:
+                skipped.append((Path(fits_file).name, summary["skipped"]))
             print("")
+        if args.header_only:
+            write_skipped(output_dir, skipped)
         return
     run_parallel(fits_files, args, output_dir, workdir)
 

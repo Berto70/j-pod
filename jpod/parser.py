@@ -43,16 +43,22 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("-w", "--workdir", type=Path, default=None, help="Working directory. Defaults to the current folder")
 
     parser.add_argument("-d", "--dir", type=Path, default=None, help="FITS files directory")
-    parser.add_argument("-f", "--file", type=Path, default=None, help="FITS file name with extension. Use if you want to process a single file.\n"
+    images = parser.add_mutually_exclusive_group()
+    images.add_argument("-f", "--file", type=Path, default=None, help="FITS file name with extension. Use if you want to process a single file.\n"
                         +"Default parent directory is the data directory")
+    images.add_argument("--image-list", type=Path, default=None,
+                        help="Process only the images named in this file (one name per line, or a CSV\n"
+                        + "with an 'image' column such as skipped_images.csv); they must be in -d")
     parser.add_argument("--output_dir", type=Path, default=None, help="Output directory")
     parser.add_argument("-j", "--workers", type=int, default=1,
                         help="Images processed in parallel (default 1). A measured full T80Cam image\n"
                         + "needs ~5.5 GB of memory: use at most (free RAM in GB) / 6, unless --header-only")
     parser.add_argument("--header-only", action="store_true", default=False,
                         help="Take the FWHM and the limiting magnitude from the header (FWHM keyword\n"
-                        + "and MAGLIM) without reading or measuring the pixels; images whose header\n"
-                        + "lacks either are measured as usual. Pixels are still read for --savefig.")
+                        + "and MAGLIM) without reading or measuring the pixels. Images whose header\n"
+                        + "lacks the FWHM, MAGLIM, a zero point or a V_MINUS_FILTER colour for its\n"
+                        + "filter are skipped and listed in <output_dir>/skipped_images.csv.\n"
+                        + "Pixels are still read for --savefig.")
 
     parser.add_argument("-obs", "--observatory", type=str, default=OBSERVATORY_FALLBACK,
                         help="Observatory code for headers with neither a code nor a known site\n"
