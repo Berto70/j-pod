@@ -1,7 +1,5 @@
 """Plot the field with objects, uncertainty ellipses and N/E arrows."""
 
-import os
-
 import astropy.units as u
 from astropy.visualization import AsinhStretch, ImageNormalize, ZScaleInterval
 import matplotlib.pyplot as plt
@@ -17,34 +15,21 @@ def _row_quantity_value(row, table, column, unit):
     return (value * table[column].unit).to_value(unit)
 
 
-def plot_field(info, table, angle_north, angle_east, magnify=1, object_class = None, 
-               survivors = None, title = None, output_dir = None, 
-               output_file = None, show = True, view_margin = 0.05, V_lim =None, P_min=None):
-    """Show the image on a WCS axis. 'table' must have the x_pix/y_pix columns
-    (added by filter_in_image). Ellipses are magnified by 'magnify'.
+def plot_field(info, table, angle_north, angle_east, magnify, survivors, output_path,
+               v_lim=None, p_min=None, view_margin=0.05):
+    """Save the image on a WCS axis with the objects of 'table' (which must have
+    the x_pix/y_pix columns added by filter_in_image). Ellipses are magnified by
+    'magnify'.
 
-    object_class: optional string to restrict the plotting only to objects of that class (e.g NEAs). 
-        If the class is absent, all objects are plotted with a warning
+    survivors: None, or a boolean array (one entry per row of table).
+        If None, every object is drawn the same way (red dot, orange ellipse).
+        If given, objects with True are highlighted in green with their P_det
+        and the others are drawn in grey with dashed ellipses; the title then
+        quotes v_lim and p_min.
 
-
-    survivors: optional boolean array (one entry per row of table).
-        If None, every object is drawn the same way (red fdot, orange ellipse).
-        If given, objects with True are highlighted in green with their P_det and the others are drawn in grey with dashed ellipses
-    
-    view_margin: the view is the image plus a white margin of this fraction of the larger image size, to show objects near the borders
+    view_margin: the view is the image plus a white margin of this fraction of
+        the larger image size, to show objects near the borders.
     """
-
-   # Filter by object class, if requested
-    if object_class is not None:
-        mask = np.asarray(table["class"] == object_class, dtype=bool)
-        if np.any(mask):
-            table = table[mask]
-            if survivors is not None:
-                survivors = np.asarray(survivors)[mask]
-        else:
-            print(f"No objects of class {object_class} found in table. Plotting all objects instead.")
-            object_class = None
-
     nx, ny = info.nx, info.ny
     norm = ImageNormalize(info.data, interval=ZScaleInterval(), stretch=AsinhStretch())
 
@@ -104,34 +89,22 @@ def plot_field(info, table, angle_north, angle_east, magnify=1, object_class = N
         ax.set_ylim(-0.5 - pad, ny - 0.5 + pad)
         if biggest[0] > max(nx,ny):
             print(f"Note: the ellipse of {biggest[1]} is huge ({biggest[2]:.0f} px semi-major axis, {biggest[0]:.0f} px at x{magnify}); only the part inside the view is shown")
-    # Title
-    if object_class is None:
-        object_text = "All objects"
-    else:
-        object_text = f"All {object_class}s"
     if survivors is None:
         title_text = (
-            f"{object_text} overlapping the image "
-            f"(ellipses magnified x{magnify}).\n"
+            f"NEAs overlapping the image (ellipses magnified x{magnify}).\n"
             "Positions at the start of the exposure"
         )
     else:
         title_text = (
-            f"{object_text} overlapping the image. "
-            f"Green: detectable (V_lim={V_lim}, P_min={P_min}); "
+            "NEAs overlapping the image. "
+            f"Green: detectable (limit {v_lim}, P_min={p_min}); "
             "grey: not detectable.\n"
             f"Ellipses magnified x{magnify}. "
             "Positions at the start of the exposure"
         )
-    ax.set_title(title or title_text)
-
-    if output_file is not None:
-        if output_dir is not None:
-            output_file = os.path.join(output_dir, output_file)
-        fig.savefig(output_file, dpi = 300, bbox_inches = "tight")
-    if show:
-        plt.show()
-    return fig
+    ax.set_title(title_text)
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)  # many images in one process: free each figure
 
 def _number(value):
     """Plain float from a table value (Quantity, masked or plain number)."""
@@ -151,10 +124,8 @@ def _find_row(table, query):
     return None
  
  
-def plot_cutouts(info, table, names,
-                half_size=60, min_trail_for_arrow=5.0,
-                output_dir=None, output_file=None, show=True):
-    """Zoom around the objects whose name matches one of 'names'.
+def plot_cutouts(info, table, names, half_size, output_path, min_trail_for_arrow=5.0):
+    """Save zooms around the objects whose name matches one of 'names'.
  
     Each panel shows (in pixel coordinates, 2 * half_size pixels wide):
       red circle   predicted position at the start of the exposure
@@ -171,7 +142,7 @@ def plot_cutouts(info, table, names,
         else:
             rows.append(row)
     if not rows:
-        return None
+        return
     has_end = "x_pix_end" in table.colnames and "y_pix_end" in table.colnames
     fig, axes = plt.subplots(1, len(rows), figsize=(6 * len(rows), 6.4), squeeze=False)
  
@@ -274,10 +245,5 @@ def plot_cutouts(info, table, names,
         ax.legend(handles=handles,loc="upper right", fontsize=8)
  
     fig.tight_layout()
-    if output_file is not None:
-        if output_dir is not None:
-            output_file = os.path.join(output_dir, output_file)
-        fig.savefig(output_file, dpi = 300, bbox_inches = "tight")
-    if show:
-        plt.show()
-    return fig
+    fig.savefig(output_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)

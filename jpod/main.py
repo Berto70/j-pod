@@ -242,48 +242,16 @@ def pipeline(
 
 
 
-    # 6. Render candidate and detection-probability plots.
+    # 6. Candidate and detection-probability plots.
     if args.savefig:
-        plot_field(
-            info,
-            table, 
-            angle_north,
-            angle_east, 
-            magnify=args.magnify,
-            object_class="NEA",
-            survivors=None,
-            show=False,
-            title = None,
-            output_dir=output_dir / "plots",
-            output_file=f"{prefix}_candidates.png" if args.savefig else None,
-            V_lim=m_lim if m_lim is not None else v_lim,
-            P_min=args.pmin
-            )
-        plot_field(
-            info, 
-            table, 
-            angle_north, 
-            angle_east, 
-            magnify=args.magnify, 
-            object_class=None,
-            survivors=survivors, 
-            show=False,
-            title = None,
-            output_dir=output_dir / "plots",
-            output_file=f"{prefix}_survivors.png" if args.savefig else None,
-            V_lim=m_lim if m_lim is not None else v_lim,
-            P_min=args.pmin
-            )
+        plots = output_dir / "plots"
+        limit = m_lim if m_lim is not None else v_lim
+        plot_field(info, table, angle_north, angle_east, args.magnify, None,
+                   plots / f"{prefix}_candidates.png")
+        plot_field(info, table, angle_north, angle_east, args.magnify, survivors,
+                   plots / f"{prefix}_survivors.png", v_lim=limit, p_min=args.pmin)
         if ZOOM_OBJECTS:
-            plot_cutouts(
-                info, 
-                table, 
-                ZOOM_OBJECTS, 
-                ZOOM_HALF_SIZE, 
-                output_dir = output_dir / "plots",
-                output_file=f"{prefix}_zoom.png" if args.savefig else None,
-                show=False 
-                )   
+            plot_cutouts(info, table, ZOOM_OBJECTS, ZOOM_HALF_SIZE, plots / f"{prefix}_zoom.png")
 
     # 7. Save only the compact, user-facing result columns to CSV.
     csv_file = f"{prefix}_results.csv"
