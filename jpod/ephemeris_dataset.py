@@ -17,10 +17,11 @@ from astropy.table import QTable
 from astropy.time import Time
 
 from .propagator.assist_propagation import LOCAL_ORBIT_SOURCE, images_path_for
-from .schema import DEC_RATE_COLUMN, RA_RATE_COLUMN, RATE_UNIT
 
 # Exposure start/end must agree with the dataset's to this tolerance.
 _TIME_TOLERANCE_S = 1e-3
+# Unit of the rate columns of the dataset (RA_cosdec_rate includes cos(DEC)).
+RATE_UNIT = u.arcsec / u.hour
 
 
 class EphemerisDataset:
@@ -77,8 +78,8 @@ def _to_table(rows, created):
     table["Name"] = designation
     for column, unit in (("RA", u.deg), ("DEC", u.deg), ("RA_end", u.deg), ("DEC_end", u.deg)):
         table[column] = rows[column].to_numpy(dtype=float) * unit
-    table[RA_RATE_COLUMN] = rows["RA_cosdec_rate"].to_numpy(dtype=float) * RATE_UNIT
-    table[DEC_RATE_COLUMN] = rows["DEC_rate"].to_numpy(dtype=float) * RATE_UNIT
+    table["RA_cosdec_rate"] = rows["RA_cosdec_rate"].to_numpy(dtype=float) * RATE_UNIT
+    table["DEC_rate"] = rows["DEC_rate"].to_numpy(dtype=float) * RATE_UNIT
     table["sky_speed"] = rows["sky_speed"].to_numpy(dtype=float) * RATE_UNIT
     table["V"] = rows["V"].to_numpy(dtype=float) * u.mag
     table["H"] = rows["H"].to_numpy(dtype=float) * u.mag
