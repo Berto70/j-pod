@@ -12,7 +12,7 @@ Per image the steps are:
    MARGIN + 3-sigma semi-major axis of the image center?
 2. for the objects that pass: astrometric positions, rates, the 3-sigma sky
    ellipse at the exposure start (linear covariance P = Phi P0 Phi^T), all
-   from `ephemeris.compute_sky_observables` as before; and the predicted V from
+   from `ephemeris.compute_sky_observables`; and the predicted V from
    H, G and the light-time-corrected geometry at the exposure start.
 
 Frames: catalog states are heliocentric ecliptic J2000 [au, au/d] at TT epochs.
@@ -334,13 +334,10 @@ def observe_object(grid, settings, record, states, phi, covariance_icrs, image_i
         sqrt_rr_ecl = R_ICRS2ECL @ (phi[s][:3] @ sqrt_cov0)
         r_ast, v_ast = _helio_ecliptic(states[s, :3], states[s, 3:], grid.sun_pos[s], grid.sun_vel[s])
         r_obs, v_obs = _helio_ecliptic(grid.obs_pos_start[j], grid.obs_vel_start[j], grid.sun_pos[s], grid.sun_vel[s])
-        start = compute_sky_observables(
-            r_ast, v_ast, None, r_obs, v_obs, None,
-            compute_ellipse=True, position_cov_sqrt_ecl=sqrt_rr_ecl,
-        )
+        start = compute_sky_observables(r_ast, v_ast, r_obs, v_obs, position_cov_sqrt_ecl=sqrt_rr_ecl)
         r_ast_e, v_ast_e = _helio_ecliptic(states[e, :3], states[e, 3:], grid.sun_pos[e], grid.sun_vel[e])
         r_obs_e, v_obs_e = _helio_ecliptic(grid.obs_pos_end[j], grid.obs_vel_end[j], grid.sun_pos[e], grid.sun_vel[e])
-        end = compute_sky_observables(r_ast_e, v_ast_e, None, r_obs_e, v_obs_e, None, compute_ellipse=False)
+        end = compute_sky_observables(r_ast_e, v_ast_e, r_obs_e, v_obs_e)
 
         # Photometric geometry with the asteroid at light-emission time (start).
         r_emit = r_ast - v_ast * start["light_time_yr"]
@@ -359,7 +356,6 @@ def observe_object(grid, settings, record, states, phi, covariance_icrs, image_i
                 "sky_speed": start["sky_speed"],
                 "SMAA_3sigma": start["smaa_3sigma"],
                 "SMIA_3sigma": start["smia_3sigma"],
-                "THETA_3sigma": start["theta_3sigma"],
                 "LOV_PA": start["lov_pa"],
                 "H": record["H"], "G": record["G"],
                 "V": float(v_mag),
@@ -385,7 +381,7 @@ def _init_worker(settings, grid):
 
 OUTPUT_COLUMNS = ["image", "designation", "orbit_type", "pha", "RA", "DEC", "RA_end", "DEC_end",
                   "RA_cosdec_rate", "DEC_rate", "sky_speed", "SMAA_3sigma", "SMIA_3sigma",
-                  "THETA_3sigma", "LOV_PA", "H", "G", "V", "r_helio", "delta", "phase_angle", "A2_au_d2"]
+                  "LOV_PA", "H", "G", "V", "r_helio", "delta", "phase_angle", "A2_au_d2"]
 
 
 def _process_object(record):

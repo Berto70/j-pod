@@ -1,9 +1,10 @@
 """Detection probability: P_det = P_pos * P_mag.
 
 P_pos : probability that the true position (2D Gaussian built from the
-        propagated 3-sigma uncertainty ellipse) falls inside the image.
-P_mag : probability that the true magnitude (Gaussian around V, width sigma_V)
-        is brighter than the limiting magnitude V_lim.
+        propagated 3-sigma uncertainty ellipse) is inside the image at the
+        start and at the end of the exposure.
+P_mag : probability that the true magnitude (Gaussian around V_trailing, width
+        sigma_V) is brighter than the limiting magnitude.
 """
 
 import astropy.units as u
@@ -67,41 +68,31 @@ def _plain(column):
     return np.ma.filled(np.ma.asarray(values, dtype=float), np.nan)
 
 
-def add_detection_probability(table, info, v_lim, m_lim, sigma_v, posunc_nsigma=1.0):
+def add_detection_probability(table, info, v_lim, m_lim, sigma_v):
     """Add the columns P_pos, P_mag and P_det.
 
-    The table needs x_pix, y_pix (position at the start of the exposure), SMAA_3sigma, SMIA_3sigma, ellipse_angle,
-    posunc, and V. If V_trailing is unavailable, the unadjusted V is used.
-    The JPL ellipse is a 3-sigma ellipse (ellipse_nsigma). If it also has x_pix_end, y_pix_end
-    (position at the end of the exposure), P_pos is the probability of being inside the image at both times; otherwise
-    it is the probability of being inside at the single position given.
-    
-    The JPL ellipse is a 3-sigma ellipse. Objects without ellipse use an isotropic Gaussian with sigma =
-    posunc / posunc_nsigma.
-    Objects with unknown V (or both V and V_trailing) get NaN in P_mag and P_det.
+    The table needs x_pix, y_pix and x_pix_end, y_pix_end (positions at the
+    start and end of the exposure, from filter_in_image), the 3-sigma ellipse
+    (SMAA_3sigma, SMIA_3sigma, ellipse_angle), V and V_trailing. P_pos is the
+    probability of being inside the image at both times. P_mag uses V_trailing,
+    or V where V_trailing is NaN (no FWHM). It is compared with the header
+    limit m_lim (r band, after the V - r colour) or, without one, with the
+    V-band limit v_lim. Objects with unknown V get NaN in P_mag and P_det.
     """
     scale = info.pixel_scale
     n = len(table)
 
     x = _plain(table["x_pix"])
     y = _plain(table["y_pix"])
-    if "x_pix_end" in table.colnames and "y_pix_end" in table.colnames:
-        x_end = _plain(table["x_pix_end"])
-        y_end = _plain(table["y_pix_end"])
-    else:
-        x_end, y_end = x, y
+    x_end = _plain(table["x_pix_end"])
+    y_end = _plain(table["y_pix_end"])
     a = u.Quantity(table["SMAA_3sigma"]).to_value(u.arcsec) / ELLIPSE_NSIGMA / scale
     b = u.Quantity(table["SMIA_3sigma"]).to_value(u.arcsec) / ELLIPSE_NSIGMA / scale
     ang = u.Quantity(table["ellipse_angle"]).to_value(u.deg)
-    p = u.Quantity(table["posunc"]).to_value(u.arcsec) / posunc_nsigma / scale
 
     p_pos = np.empty(n)
     for i in range(n):
-        if np.all(np.isfinite([a[i], b[i], ang[i]])):
-            cov = pixel_covariance(a[i], b[i], ang[i])
-        else:
-            r = p[i] if np.isfinite(p[i]) else 0.0
-            cov = r**2 * np.eye(2)
+        cov = pixel_covariance(a[i], b[i], ang[i])
         # Gaussian centered on the start position; the area to integrate is the set of start positions that keep the object inside
         # the image until the end of the exposure
         bounds = bounds_inside_both_ends(info.nx, info.ny,
@@ -109,15 +100,10 @@ def add_detection_probability(table, info, v_lim, m_lim, sigma_v, posunc_nsigma=
         p_pos[i] = position_probability((x[i], y[i]), cov, *bounds)
 
     visual_magnitude = _plain(table["V"])
-    if "V_trailing" in table.colnames:
-        trail_adjusted_magnitude = _plain(table["V_trailing"])
-        magnitude_for_probability = np.where( # if trail_adjusted_magnitude is finite, use it; otherwise use visual_magnitude
-                np.isfinite(trail_adjusted_magnitude),
-                trail_adjusted_magnitude,
-                visual_magnitude,
-            )
-    else:
-        magnitude_for_probability = visual_magnitude
+    trail_adjusted_magnitude = _plain(table["V_trailing"])
+    magnitude_for_probability = np.where(
+        np.isfinite(trail_adjusted_magnitude), trail_adjusted_magnitude, visual_magnitude
+    )
     if m_lim is not None:
         # The header limit is r band: compare r = V - (V - r). A constant shift
         # leaves the Gaussian width unchanged.

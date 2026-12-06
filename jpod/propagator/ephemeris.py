@@ -81,28 +81,19 @@ def sun_states_barycentric_icrs(ephem, times):
     return position, velocity
 
 
-def compute_sky_observables(
-    r_ast_ecl,
-    v_ast_ecl,
-    P_cart_ecl,
-    r_obs_ecl,
-    v_obs_ecl,
-    v_obs_bary_icrs=None,
-    compute_ellipse=True,
-    position_cov_sqrt_ecl=None,
-):
-    """Calculate astrometric ICRS positions, rates, and a 3-sigma sky ellipse.
+def compute_sky_observables(r_ast_ecl, v_ast_ecl, r_obs_ecl, v_obs_ecl, position_cov_sqrt_ecl=None):
+    """Astrometric ICRS position and rates, and the sky ellipse if a covariance is given.
 
     Positions are astrometric: light-time corrected, WITHOUT stellar
-    aberration (same convention as JPL Horizons quantity 1 and SkyBoT/MPC).
-    Target and heliocentric observer states are ecliptic J2000 in AU/AU-year.
-    ``v_obs_bary_icrs`` is accepted for backward compatibility and ignored.
+    aberration (same convention as JPL Horizons quantity 1). Asteroid and
+    heliocentric observer states are ecliptic J2000 in au and au/yr.
 
-    The position covariance can instead be given as a square-root factor
-    ``position_cov_sqrt_ecl`` (3 x k, P_rr = S S^T, ecliptic, au); then the sky
+    The position covariance is given as a square-root factor
+    ``position_cov_sqrt_ecl`` (3 x k, P_rr = S S^T, ecliptic, au): the sky
     covariance is formed as A A^T with A = H S, which is positive semidefinite
-    by construction. Use it for very elongated covariances, where forming
-    P = Phi P0 Phi^T first loses the minor axis to round-off.
+    by construction. Forming P = Phi P0 Phi^T first would lose the minor axis
+    of very elongated covariances to round-off. Without it the ellipse values
+    are None.
     """
     # Normalize inputs to plain arrays before applying frame matrices and derivatives.
     r_ast_ecl = np.asarray(r_ast_ecl, dtype=float)
@@ -178,28 +169,17 @@ def compute_sky_observables(
         "light_time_yr": tau_yr,
         "smaa_3sigma": None,
         "smia_3sigma": None,
-        "theta_3sigma": None,
         "lov_pa": None,
     }
 
-    if P_cart_ecl is not None and position_cov_sqrt_ecl is not None:
-        raise ValueError("give either P_cart_ecl or position_cov_sqrt_ecl, not both")
-    if compute_ellipse and (P_cart_ecl is not None or position_cov_sqrt_ecl is not None):
-        # Map state-position errors through normalization, then onto sky angles.
+    if position_cov_sqrt_ecl is not None:
+        # Map position errors onto the tangent plane (east, north), in arcsec.
         position_projection = (
             np.eye(3) - np.outer(direction_icrs, direction_icrs)
         ) / delta
         H = np.vstack((east, north)) @ position_projection
-        if position_cov_sqrt_ecl is not None:
-            A = H @ (R_ECL2ICRS @ np.asarray(position_cov_sqrt_ecl, dtype=float)) * RAD2ARCSEC
-            P_sky = A @ A.T
-        else:
-            # Rotate only the position block; the sky ellipse is positional uncertainty.
-            P_cart_ecl = np.asarray(P_cart_ecl, dtype=float)
-            P_rr_icrs = (
-                R_ECL2ICRS @ P_cart_ecl[:3, :3] @ R_ECL2ICRS.T
-            )
-            P_sky = (H @ P_rr_icrs @ H.T) * RAD2ARCSEC**2
+        A = H @ (R_ECL2ICRS @ np.asarray(position_cov_sqrt_ecl, dtype=float)) * RAD2ARCSEC
+        P_sky = A @ A.T
         P_sky = (P_sky + P_sky.T) / 2.0
         # Eigenvectors give the major/minor axes and their tangent-plane angles.
         eigvals, eigvecs = np.linalg.eigh(P_sky)
@@ -208,9 +188,6 @@ def compute_sky_observables(
             raise ValueError("Projected asteroid covariance is not positive semidefinite")
         eigvals = np.maximum(eigvals, 0.0)
 
-        theta = np.degrees(
-            np.arctan2(eigvecs[1, 1], eigvecs[0, 1])
-        ) % 180.0
         # LOV_PA is the major-axis direction in the existing north-through-east convention.
         lov_pa = np.degrees(
             np.arctan2(eigvecs[0, 1], eigvecs[1, 1])
@@ -221,7 +198,6 @@ def compute_sky_observables(
             {
                 "smaa_3sigma": ELLIPSE_NSIGMA * np.sqrt(eigvals[1]),
                 "smia_3sigma": ELLIPSE_NSIGMA * np.sqrt(eigvals[0]),
-                "theta_3sigma": theta,
                 "lov_pa": lov_pa,
             }
         )

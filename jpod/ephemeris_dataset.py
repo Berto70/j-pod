@@ -75,15 +75,11 @@ def _to_table(rows, created):
     table = QTable()
     designation = rows["designation"].astype(str).to_numpy()
     table["Name"] = designation
-    table["Number"] = np.where(np.char.isdigit(designation.astype(str)), designation, "")
     for column, unit in (("RA", u.deg), ("DEC", u.deg), ("RA_end", u.deg), ("DEC_end", u.deg)):
         table[column] = rows[column].to_numpy(dtype=float) * unit
     table[RA_RATE_COLUMN] = rows["RA_cosdec_rate"].to_numpy(dtype=float) * RATE_UNIT
     table[DEC_RATE_COLUMN] = rows["DEC_rate"].to_numpy(dtype=float) * RATE_UNIT
     table["sky_speed"] = rows["sky_speed"].to_numpy(dtype=float) * RATE_UNIT
-    # Every catalog orbit has a covariance; posunc is the circular fallback
-    # of filter_in_image/add_detection_probability and stays unused (NaN).
-    table["posunc"] = np.full(len(rows), np.nan) * u.arcsec
     table["V"] = rows["V"].to_numpy(dtype=float) * u.mag
     table["H"] = rows["H"].to_numpy(dtype=float) * u.mag
     table["G"] = rows["G"].to_numpy(dtype=float)
@@ -92,11 +88,9 @@ def _to_table(rows, created):
     table["phase_angle"] = rows["phase_angle"].to_numpy(dtype=float) * u.deg
     table["SMAA_3sigma"] = rows["SMAA_3sigma"].to_numpy(dtype=float) * u.arcsec
     table["SMIA_3sigma"] = rows["SMIA_3sigma"].to_numpy(dtype=float) * u.arcsec
-    table["THETA_3sigma"] = rows["THETA_3sigma"].to_numpy(dtype=float) * u.deg
     table["LOV_PA"] = rows["LOV_PA"].to_numpy(dtype=float) * u.deg
     table["class"] = np.full(len(rows), "NEA", dtype="U3")
     table["sub-class"] = rows["orbit_type"].astype(str).to_numpy()
-    table["PHA"] = rows["pha"].astype(str).to_numpy()
     table["source"] = np.full(len(rows), LOCAL_ORBIT_SOURCE, dtype=f"U{len(LOCAL_ORBIT_SOURCE)}")
     table.meta["ephemeris_created_utc"] = created
     return table

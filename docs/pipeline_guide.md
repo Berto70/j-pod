@@ -580,8 +580,8 @@ then writes the compact CSV selection from `OUTPUT_COLUMNS` in
 `jpod/config.py` (which includes `G`, `r_helio`, `delta` and `phase_angle`)
 to `<output_dir>/tables/<image>_results.csv`. Columns with a unit get it in
 brackets in the CSV header (for example `V [mag]`, `SMAA_3sigma [arcsec]`).
-Other in-memory columns (`PHA`, `THETA_3sigma`, pixel positions) are omitted
-from the CSV to keep it readable.
+Other in-memory columns (pixel positions) are omitted from the CSV to keep it
+readable.
 
 With `-j/--workers` > 1, images are processed in parallel worker processes.
 Each image's terminal report goes to `<output_dir>/logs/<image>.log`; an image

@@ -296,9 +296,9 @@ def ellipse_overlaps_image(x, y, a, b, angle_deg, nx, ny, n_samples=720)-> bool:
 
 
 def filter_in_image(table, info: ImageInfo):
-    """Keep objects whose position or uncertainty ellipse overlaps the image.
-    Adds the columns 'x_pix' and 'y_pix' (pixel position of each object at the start of the exposure)
-    and 'x_pix_end', 'y_pix_end'. Without the columns RA_end, DEC_end the two positions are the same.
+    """Keep objects whose 3-sigma ellipse, at the start or at the end of the
+    exposure, overlaps the image. Adds the columns 'x_pix', 'y_pix' (pixel
+    position at the start of the exposure) and 'x_pix_end', 'y_pix_end'.
     """
     nx, ny, scale = info.nx, info.ny, info.pixel_scale
     def to_pixel(ra_name, dec_name):
@@ -307,26 +307,20 @@ def filter_in_image(table, info: ImageInfo):
         return info.wcs.world_to_pixel(coords)
     
     x, y = to_pixel("RA", "DEC")
-    if "RA_end" in table.colnames:
-        x_end, y_end = to_pixel("RA_end", "DEC_end")
-    else:
-        x_end, y_end = x, y
+    x_end, y_end = to_pixel("RA_end", "DEC_end")
 
     a = u.Quantity(table["SMAA_3sigma"]).to_value(u.arcsec) / scale
     b = u.Quantity(table["SMIA_3sigma"]).to_value(u.arcsec) / scale
     ang = u.Quantity(table["ellipse_angle"]).to_value(u.deg)
-    p = u.Quantity(table["posunc"]).to_value(u.arcsec) / scale
+    # Every catalog orbit has a covariance, so every object has an ellipse.
+    finite = np.isfinite(a) & np.isfinite(b) & np.isfinite(ang)
+    if not finite.all():
+        raise ValueError(f"no uncertainty ellipse for: {', '.join(map(str, table['Name'][~finite]))}")
 
-    def overlaps(i, xi, yi):
-        if np.all(np.isfinite([a[i], b[i], ang[i]])):
-            return ellipse_overlaps_image(xi, yi, a[i], b[i], ang[i], nx, ny)
-        # Without a Horizons ellipse, use the provider's positional uncertainty.
-        r = max(p[i] if np.isfinite(p[i]) else 0.0, 1e-6)
-        return ellipse_overlaps_image(xi, yi, r, r, 0.0, nx, ny)
+    keep = np.array([ellipse_overlaps_image(x[i], y[i], a[i], b[i], ang[i], nx, ny)
+                     or ellipse_overlaps_image(x_end[i], y_end[i], a[i], b[i], ang[i], nx, ny)
+                     for i in range(len(table))], dtype=bool)
 
-    keep = np.array([overlaps(i,x[i],y[i]) or overlaps(i, x_end[i], y_end[i])
-                    for i in range(len(table))], dtype=bool)
-    
     table["x_pix"] = x
     table["y_pix"] = y
     table["x_pix_end"] = x_end
