@@ -34,3 +34,6 @@ jpod/propagator/data/
 jpod/propagator/*.bsp
 jpod/propagator/unified_catalog*
 jpod/propagator/designation_map.parquet
+# profiler output
+profile.out
+*.prof
