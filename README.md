@@ -319,8 +319,11 @@ These modules are not part of the `j-pod` command:
   ellipses and V with JPL Horizons for a random sample (network needed).
 - `validation/check_neocc_ngr.py FILE.ke1 ...`: prints A2 in au/d² under the
   assumed NGR unit (1e-10 au/d²), for comparison with published values.
-- `validation/compare_with_legacy_rebound.py`, `validation/check_a2_variational.py`:
-  consistency checks of the ASSIST propagation (frames, STM, A2 column).
+- `validation/check_a2_variational.py DE440_BSP CATALOG`: checks the A2 column
+  of the state-transition matrix against finite differences.
+- The one-off comparison with the previous plain-REBOUND propagator (same
+  forces: positions within 0.03″) needed a checkout of the old code; it is in
+  the git history (`validation/compare_with_legacy_rebound.py`).
 - `validation/make_synthetic_fits.py`: synthetic T80Cam images from a header
   dump, for end-to-end tests.
 - `validation/diagnose_object.py --catalog CATALOG --image-index INDEX
