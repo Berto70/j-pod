@@ -1,5 +1,6 @@
 """Check the A2 column of the state-transition matrix against finite
-differences in A2 (synthetic Yarkovsky orbit built from a catalog row).
+differences in A2 (synthetic Yarkovsky orbit built from the first
+gravity-only catalog row).
 
     python validation/check_a2_variational.py DE440_BSP CATALOG
 """
@@ -13,7 +14,8 @@ from jpod.config import ASSIST_FORCES
 de440, catalog_path = sys.argv[1:3]
 settings = default_settings(de440, None, tuple(f for f in ASSIST_FORCES if f != "ASTEROIDS"))
 ephem = make_ephem(settings)
-record = pd.read_parquet(catalog_path).iloc[0].to_dict()
+catalog = pd.read_parquet(catalog_path)
+record = catalog[catalog["n_fitted"] == 0].iloc[0].to_dict()  # a gravity-only orbit to add A2 to
 
 A2 = -2.9e-14            # au/d^2 (Apophis-like)
 SCALE = 1e-10            # covariance A2 unit (file units -> au/d^2)
