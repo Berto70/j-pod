@@ -37,7 +37,10 @@ def load_run(tables_dir, exclude):
         image = path.name[: -len(SUFFIX)]
         if image in exclude:
             continue
-        table = pd.read_csv(path)
+        # Names as text in every table: a table holding only numbered objects would
+        # otherwise parse 66391 as an integer, and groupby would split that object
+        # in two (one row per type) in per_object.csv.
+        table = pd.read_csv(path, dtype={"Name": str})
         table.insert(0, "image", image)
         parts.append(table)
     pairs = pd.concat(parts, ignore_index=True)
