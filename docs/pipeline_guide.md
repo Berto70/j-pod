@@ -478,7 +478,7 @@ For each object a vectorized cut keeps the images whose center is within
 (image radius + `MARGIN` + 3σ semi-major axis) of the object's start or end
 direction. `MARGIN` = 5′ covers the light-time displacement the cut neglects
 (|v⊥|/c < 1′). Kept pairs whose 3σ semi-major axis exceeds
-`MAX_SMAA_3SIGMA_DEG` (30°, provisional) are left out and the object is listed
+`MAX_SMAA_3SIGMA_DEG` (30°) are left out and the object is listed
 in `<out>.unconstrained.csv` (number of such pairs and range of their ellipse
 sizes): for lost objects the linear ellipse no longer describes where the
 object is, and they would otherwise match nearly every image. For the
@@ -541,7 +541,8 @@ the conversion to the angular and pixel trail lengths.
 
 The trailing loss follows Jones et al. (2018):
 Δm = 1.25 log₁₀(1 + a x² / (1 + b x)), with x = trail length / FWHM and
-(a, b) = (0.42, 0), their detection loss for a PSF-like filter. It gives
+(a, b) = (0.42, 0) (`TRAILING_LOSS_A`, `TRAILING_LOSS_B` in `jpod/config.py`),
+their detection loss for a PSF-like filter. It gives
 `V_trailing` = V + Δm. Without a FWHM, the trail ratio, trailing loss and
 `V_trailing` are NaN and the unadjusted V is used.
 
@@ -559,9 +560,9 @@ The trailing loss follows Jones et al. (2018):
   (or V where `V_trailing` is unavailable). Without a header `MAGLIM` the
   limit is the automatic \(V_{\rm lim}\) or `--vlim` (Section 1.5). With
   `MAGLIM`, the limit is `MAGLIM` and the predicted magnitude is first shifted
-  by a fixed colour r − V = −0.23 mag (Hoffmann et al. 2024, as cited in
-  `detection.py`); the filter of `MAGLIM` is not checked, so any `MAGLIM` is
-  treated as an r-band depth.
+  by a fixed colour r − V = −0.23 mag (`V_MINUS_R` = 0.23 in `jpod/config.py`;
+  Hoffmann et al. 2024); the filter of `MAGLIM` is not checked, so any `MAGLIM`
+  is treated as an r-band depth.
 - `P_det`: the product of those two probabilities.
 
 The CLI's `--pmin` threshold marks each row as detectable or not. The

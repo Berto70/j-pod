@@ -5,16 +5,13 @@ import astropy.units as u
 from astropy.table import Column
 
 
-def add_trailing_loss(
-    table,
-    fwhm_pixels: float | None,
-    a: float = 0.42,
-    b: float = 0.0,
-) -> None:
-    """Jones+18 use dm = 1.25 log10(1 + a x^2 / (1 + b x)),   x = trail length / FWHM
-    (a, b) = (0.67, 1.16): SNR loss;  (0.42, 0.0): detection loss with a PSF-like filter
-    
-    Add trail/FWHM, trailing loss, and trail-adjusted V magnitude."""
+def add_trailing_loss(table, fwhm_pixels: float | None, a: float, b: float) -> None:
+    """Add trail/FWHM, the trailing loss and the trail-adjusted V magnitude.
+
+    dm = 1.25 log10(1 + a x^2 / (1 + b x)), x = trail length / FWHM (Jones et
+    al. 2018); a and b are config.TRAILING_LOSS_A/B. Without an FWHM the three
+    columns are NaN.
+    """
     trail_pixels = np.asarray(table["trail_length [px]"], dtype=float)
     if fwhm_pixels is None:
         ratio = np.full(len(table), np.nan)

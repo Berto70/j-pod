@@ -163,7 +163,7 @@ stops and lists them.
 
 Settings in `jpod/config.py` that protect long propagation runs:
 
-- `MAX_SMAA_3SIGMA_DEG` (30°, provisional): object-image pairs whose 3σ
+- `MAX_SMAA_3SIGMA_DEG` (30°): object-image pairs whose 3σ
   semi-major axis is larger are left out and listed in `<out>.unconstrained.csv`
   (designation, number of pairs, ellipse size range). For lost objects the
   linear ellipse spans tens to thousands of degrees and no longer says where
@@ -237,10 +237,10 @@ command exits with status 1, and `j-pod` refuses the dataset unless
 | `-V`, `--version` | | Print the version and exit |
 
 `DATE_OBS` and `TIME_REFERENCE` (to override the observation time or its
-meaning within the exposure), `ZOOM_OBJECTS` (designations shown in the zoom
-plot), the coarse-cut margin, the output columns, and the ASSIST force model,
-IAS15 mode, ephemeris paths and non-gravitational g(r) are set in
-`jpod/config.py`.
+meaning within the exposure), `ZOOM_OBJECTS` (packed designations shown in
+the zoom plot), the coarse-cut margin, the output columns, the ASSIST force
+model, IAS15 mode, ephemeris paths and non-gravitational g(r), the V − r colour
+(`V_MINUS_R`) and the trailing-loss coefficients are set in `jpod/config.py`.
 
 ### Limiting magnitude
 

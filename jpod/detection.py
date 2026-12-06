@@ -10,6 +10,8 @@ import astropy.units as u
 import numpy as np
 from scipy.stats import multivariate_normal, norm
 
+from .config import ELLIPSE_NSIGMA, V_MINUS_R
+
 MIN_VARIANCE = 1e-6   # pixel^2, avoids singular covariances for tiny ellipses
 
 
@@ -54,7 +56,7 @@ def position_probability(mu, cov, xmin, xmax, ymin, ymax):
     return p
 
 
-def magnitude_probability(v, v_lim, sigma_v=0.5):
+def magnitude_probability(v, v_lim, sigma_v):
     """P(V_true <= V_lim) for V_true ~ N(v, sigma_v^2). NaN if v is NaN."""
     return norm.cdf((v_lim - v) / sigma_v)
 
@@ -65,8 +67,7 @@ def _plain(column):
     return np.ma.filled(np.ma.asarray(values, dtype=float), np.nan)
 
 
-def add_detection_probability(table, info, v_lim, m_lim, sigma_v=0.5,
-                              ellipse_nsigma=3.0, posunc_nsigma=1.0):
+def add_detection_probability(table, info, v_lim, m_lim, sigma_v, posunc_nsigma=1.0):
     """Add the columns P_pos, P_mag and P_det.
 
     The table needs x_pix, y_pix (position at the start of the exposure), SMAA_3sigma, SMIA_3sigma, ellipse_angle,
@@ -89,8 +90,8 @@ def add_detection_probability(table, info, v_lim, m_lim, sigma_v=0.5,
         y_end = _plain(table["y_pix_end"])
     else:
         x_end, y_end = x, y
-    a = u.Quantity(table["SMAA_3sigma"]).to_value(u.arcsec) / ellipse_nsigma / scale
-    b = u.Quantity(table["SMIA_3sigma"]).to_value(u.arcsec) / ellipse_nsigma / scale
+    a = u.Quantity(table["SMAA_3sigma"]).to_value(u.arcsec) / ELLIPSE_NSIGMA / scale
+    b = u.Quantity(table["SMIA_3sigma"]).to_value(u.arcsec) / ELLIPSE_NSIGMA / scale
     ang = u.Quantity(table["ellipse_angle"]).to_value(u.deg)
     p = u.Quantity(table["posunc"]).to_value(u.arcsec) / posunc_nsigma / scale
 
@@ -118,10 +119,10 @@ def add_detection_probability(table, info, v_lim, m_lim, sigma_v=0.5,
     else:
         magnitude_for_probability = visual_magnitude
     if m_lim is not None:
-        color_correction = -0.23 # r-V color correction (see Hoffmann et al. 2024). In the future it may be replaced with more complicated models
-        magnitude_for_probability += color_correction
-        sigma_m = sigma_v # linear tranformation for Gaussian random variables
-        p_mag = magnitude_probability(magnitude_for_probability, m_lim, sigma_m)
+        # The header limit is r band: compare r = V - (V - r). A constant shift
+        # leaves the Gaussian width unchanged.
+        r_magnitude = magnitude_for_probability - V_MINUS_R
+        p_mag = magnitude_probability(r_magnitude, m_lim, sigma_v)
     else:
         p_mag = magnitude_probability(magnitude_for_probability, v_lim, sigma_v)
 

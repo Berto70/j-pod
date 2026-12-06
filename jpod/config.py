@@ -29,7 +29,9 @@ OUTPUT_COLUMNS = [
 
 # Figures
 ZOOM_HALF_SIZE = 60
-ZOOM_OBJECTS = ["2002 LE46", "2001 QY177", "2020 UL3"]  # designations shown in the zoom plot
+# Designations shown in the zoom plot (--savefig), as written in the catalog
+# (packed, no spaces: "2020UL3"; numbered objects by number: "1916").
+ZOOM_OBJECTS = ["2002LE46", "2001QY177", "2020UL3"]
 
 # Observation time. Shared by the image index of the propagation stage and by
 # the per-image pipeline, so that both stages use the same epochs.
@@ -89,13 +91,16 @@ IAS15_ADAPTIVE_MODE = 2
 NONGRAV_G_PARAMS = {"alpha": 1.0, "nk": 0.0, "nm": 2.0, "nn": 5.093, "r0": 1.0}
 
 # Linear (state-transition-matrix) covariance propagation; the ellipse is
-# projected at the exposure start, as before.
+# projected at the exposure start. The dataset and result columns are named
+# SMAA_3sigma/SMIA_3sigma, so this is the scale of those columns, not a free
+# setting: propagation, the overlap test and P_pos all read it from here.
 ELLIPSE_NSIGMA = 3.0
 
 # Object-image pairs whose 3-sigma semi-major axis exceeds this [deg] are left
 # out of the dataset and listed in <out>.unconstrained.csv: there the linear
 # ellipse no longer describes where the object is (lost objects). None keeps all.
-# PROVISIONAL value, to be confirmed by the user.
+# 30 deg leaves the expected detections unchanged to 0.2% against 10 deg (runs of
+# 2026-12-05); smaller ellipses are kept.
 MAX_SMAA_3SIGMA_DEG = 30.0
 
 # Wall-clock limit per object for j-pod-propagate [s] (a normal object takes
@@ -104,6 +109,22 @@ MAX_SMAA_3SIGMA_DEG = 30.0
 # SLOW_OBJECT_S are named in the log.
 OBJECT_TIMEOUT_S = 600.0
 SLOW_OBJECT_S = 60.0
+
+
+# ---------------------------------------------------------------------------
+# Detection probability
+# ---------------------------------------------------------------------------
+# V - r colour used to compare the predicted V with a header MAGLIM, which for
+# T80Cam/J-VAR images is an r-band (rSDSS) depth: r = V - V_MINUS_R. One mean
+# NEA colour for all objects (Hoffmann et al. 2024). Not applied when the limit
+# is a V-band value (--vlim or the V50 calibration).
+V_MINUS_R = 0.23
+
+# Trailing loss dm = 1.25 log10(1 + a x^2 / (1 + b x)), x = trail length / FWHM
+# (Jones et al. 2018): (0.42, 0.0) is the detection loss of a PSF-like
+# detection filter; (0.67, 1.16) would be the SNR loss.
+TRAILING_LOSS_A = 0.42
+TRAILING_LOSS_B = 0.0
 
 
 def resolve_v50_catalog_dir(workdir: Path) -> Path:

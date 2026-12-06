@@ -6,7 +6,7 @@ import numpy as np
 from astropy.coordinates import EarthLocation
 from astropy.time import Time
 
-from ..config import OBSCODES_JSON
+from ..config import ELLIPSE_NSIGMA, OBSCODES_JSON
 from ..fits_header.obscodes import load_obscodes
 
 
@@ -219,8 +219,8 @@ def compute_sky_observables(
             lov_pa = 0.0
         out.update(
             {
-                "smaa_3sigma": 3.0 * np.sqrt(eigvals[1]),
-                "smia_3sigma": 3.0 * np.sqrt(eigvals[0]),
+                "smaa_3sigma": ELLIPSE_NSIGMA * np.sqrt(eigvals[1]),
+                "smia_3sigma": ELLIPSE_NSIGMA * np.sqrt(eigvals[0]),
                 "theta_3sigma": theta,
                 "lov_pa": lov_pa,
             }

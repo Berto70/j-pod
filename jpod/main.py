@@ -34,6 +34,8 @@ from .config import (
     OBSCODES_JSON,
     OUTPUT_COLUMNS,
     TIME_REFERENCE,
+    TRAILING_LOSS_A,
+    TRAILING_LOSS_B,
     ZOOM_HALF_SIZE,
     ZOOM_OBJECTS,
     resolve_v50_catalog_dir,
@@ -219,7 +221,7 @@ def pipeline(
 
     # 4. Trail length and trailing loss (need the measured FWHM).
     compute_trail_length(info, table)
-    add_trailing_loss(table, fwhm_pixels, a=0.42, b=0.0)  # detection loss with a PSF-like filter
+    add_trailing_loss(table, fwhm_pixels, TRAILING_LOSS_A, TRAILING_LOSS_B)
     if fwhm_pixels is None:
         print(
             "Trailing-loss correction unavailable; magnitude probabilities "
