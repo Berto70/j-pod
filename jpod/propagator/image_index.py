@@ -186,7 +186,7 @@ def main(argv=None):
                              "omit to index every header")
     parser.add_argument("--out", type=Path, required=True,
                         help="New index (.parquet), for j-pod-propagate --image-index")
-    parser.add_argument("-obs", "--observatory", type=str, default=None,
+    parser.add_argument("-obs", "--observatory", type=str, default='Z32',
                         help="Fallback observatory code; must match the one the saved index used")
     args = parser.parse_args(argv)
 
