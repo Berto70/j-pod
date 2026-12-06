@@ -147,7 +147,7 @@ def pipeline(
             "profiles. Continuing without trailing-loss correction and using "
             "--vlim."
         )
-    # 3.2 Limiting magnitude: the header MAGLIM (r band) if present; otherwise a
+    # 3.2 Limiting magnitude: the header MAGLIM (image filter) if present; otherwise a
     #     V-band limit estimated from the image (V filter and a zero point), or --vlim.
     m_lim = info.header_lim_mag
     v_lim = args.vlim
@@ -234,7 +234,8 @@ def pipeline(
     add_detection_probability(table, info, v_lim, m_lim, args.sigmav)
     survivors = np.asarray(table["P_det"], dtype=float) >= args.pmin
     table["detectable"] = survivors
-    limit_text = f"MAGLIM = {m_lim:.2f} (r)" if m_lim is not None else f"V_lim = {v_lim:.2f}"
+    limit_text = (f"MAGLIM = {m_lim:.2f} ({info.filter_name})" if m_lim is not None
+                  else f"V_lim = {v_lim:.2f}")
     print(f"{int(survivors.sum())} of {len(table)} objects have P_det >= {args.pmin} "
           f"({limit_text}, sigma_V = {args.sigmav})")
     print(f"Expected number of detections: {np.nansum(table['P_det']):.2f}")

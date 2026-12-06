@@ -563,9 +563,10 @@ their detection loss for a PSF-like filter. It gives
   (or V where `V_trailing` is unavailable). Without a header `MAGLIM` the
   limit is the automatic \(V_{\rm lim}\) or `--vlim` (Section 1.5). With
   `MAGLIM`, the limit is `MAGLIM` and the predicted magnitude is first shifted
-  by a fixed colour r − V = −0.23 mag (`V_MINUS_R` = 0.23 in `jpod/config.py`;
-  Hoffmann et al. 2024); the filter of `MAGLIM` is not checked, so any `MAGLIM`
-  is treated as an r-band depth.
+  by the colour of the image's filter, `V_MINUS_FILTER[FILTER]` in
+  `jpod/config.py` (rSDSS: V − r = 0.23 mag, Hoffmann et al. 2024). An image
+  whose filter is not listed there stops with an error, rather than being
+  compared with the wrong colour.
 - `P_det`: the product of those two probabilities.
 
 The CLI's `--pmin` threshold marks each row as detectable or not. The

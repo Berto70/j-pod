@@ -11,7 +11,7 @@ import astropy.units as u
 import numpy as np
 from scipy.stats import multivariate_normal, norm
 
-from .config import ELLIPSE_NSIGMA, V_MINUS_R
+from .config import ELLIPSE_NSIGMA, V_MINUS_FILTER
 
 MIN_VARIANCE = 1e-6   # pixel^2, avoids singular covariances for tiny ellipses
 
@@ -62,6 +62,16 @@ def magnitude_probability(v, v_lim, sigma_v):
     return norm.cdf((v_lim - v) / sigma_v)
 
 
+def filter_colour(filter_name):
+    """V - m colour of the filter (config.V_MINUS_FILTER); raises if it is not listed."""
+    if filter_name not in V_MINUS_FILTER:
+        raise ValueError(
+            f"no V - m colour for filter {filter_name!r}: add it to V_MINUS_FILTER in "
+            f"jpod/config.py (listed: {', '.join(V_MINUS_FILTER)})"
+        )
+    return V_MINUS_FILTER[filter_name]
+
+
 def _plain(column):
     """Column -> float array, with masked values replaced by NaN."""
     values = column.value if isinstance(column, u.Quantity) else column
@@ -76,8 +86,8 @@ def add_detection_probability(table, info, v_lim, m_lim, sigma_v):
     (SMAA_3sigma, SMIA_3sigma, ellipse_angle), V and V_trailing. P_pos is the
     probability of being inside the image at both times. P_mag uses V_trailing,
     or V where V_trailing is NaN (no FWHM). It is compared with the header
-    limit m_lim (r band, after the V - r colour) or, without one, with the
-    V-band limit v_lim. Objects with unknown V get NaN in P_mag and P_det.
+    limit m_lim (in the image's filter, after the V - filter colour) or,
+    without one, with the V-band limit v_lim. Objects with unknown V get NaN in P_mag and P_det.
     """
     scale = info.pixel_scale
     n = len(table)
@@ -105,10 +115,10 @@ def add_detection_probability(table, info, v_lim, m_lim, sigma_v):
         np.isfinite(trail_adjusted_magnitude), trail_adjusted_magnitude, visual_magnitude
     )
     if m_lim is not None:
-        # The header limit is r band: compare r = V - (V - r). A constant shift
-        # leaves the Gaussian width unchanged.
-        r_magnitude = magnitude_for_probability - V_MINUS_R
-        p_mag = magnitude_probability(r_magnitude, m_lim, sigma_v)
+        # The header limit is in the image's filter: compare m = V - (V - m). A
+        # constant shift leaves the Gaussian width unchanged.
+        filter_magnitude = magnitude_for_probability - filter_colour(info.filter_name)
+        p_mag = magnitude_probability(filter_magnitude, m_lim, sigma_v)
     else:
         p_mag = magnitude_probability(magnitude_for_probability, v_lim, sigma_v)
 

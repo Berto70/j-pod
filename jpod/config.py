@@ -120,11 +120,16 @@ SLOW_OBJECT_S = 60.0
 # ---------------------------------------------------------------------------
 # Detection probability
 # ---------------------------------------------------------------------------
-# V - r colour used to compare the predicted V with a header MAGLIM, which for
-# T80Cam/J-VAR images is an r-band (rSDSS) depth: r = V - V_MINUS_R. One mean
-# NEA colour for all objects (Hoffmann et al. 2024). Not applied when the limit
-# is a V-band value (--vlim or the V50 calibration).
-V_MINUS_R = 0.23
+# V - m colour per filter (keys: header FILTER values), used to compare the
+# predicted V with a header MAGLIM, which is a depth in the image's own filter:
+# m = V - V_MINUS_FILTER[filter]. One mean NEA colour per filter for all
+# objects. rSDSS: 0.23 (Hoffmann et al. 2024). An image with MAGLIM in a filter
+# not listed here stops with an error (or, with --header-only, is skipped and
+# listed); add the other T80Cam filters when they are used. Not applied when
+# the limit is a V-band value (--vlim or the V50 calibration).
+V_MINUS_FILTER = {
+    "rSDSS": 0.23,
+}
 
 # Trailing loss dm = 1.25 log10(1 + a x^2 / (1 + b x)), x = trail length / FWHM
 # (Jones et al. 2018): (0.42, 0.0) is the detection loss of a PSF-like

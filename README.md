@@ -241,15 +241,16 @@ command exits with status 1, and `j-pod` refuses the dataset unless
 meaning within the exposure), `ZOOM_OBJECTS` (packed designations shown in
 the zoom plot), the coarse-cut margin, the output columns, the ASSIST force
 model, IAS15 mode, ephemeris paths and non-gravitational g(r), the V − r colour
-(`V_MINUS_R`) and the trailing-loss coefficients are set in `jpod/config.py`.
+per filter (`V_MINUS_FILTER`) and the trailing-loss coefficients are set in
+`jpod/config.py`.
 
 ### Limiting magnitude
 
 The limiting magnitude used for `P_mag` is selected in this order:
 
 1. a header `MAGLIM` card, compared with the predicted asteroid magnitude
-   after a fixed colour offset r − V = −0.23 mag (Section 6 of the pipeline
-   guide); with `--header-only` and a usable header FWHM, the image pixels
+   after the colour offset of the image's filter (`V_MINUS_FILTER`; rSDSS:
+   r − V = −0.23 mag; Section 6 of the pipeline guide); with `--header-only` and a usable header FWHM, the image pixels
    are then not measured at all;
 2. for images identified as V band, a sky-Poisson estimate in a 3″-diameter
    aperture at the `--snr` threshold, using a header or V50-derived zero
