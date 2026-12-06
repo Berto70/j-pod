@@ -11,7 +11,7 @@ Section 1.1.
 
 ## 1. Load the FITS image and resolve metadata
 
-This section traces what happens from the time [`pipeline()`](../jpod/main.py#L60)
+This section traces what happens from the time [`pipeline()`](../jpod/main.py#L53)
 starts processing one FITS file until the magnitude threshold is ready for
 asteroid detection. For readability it presents all the image and photometry
 steps together; in the code, the candidate lookup and overlap filter of
@@ -70,7 +70,7 @@ are always read when `--savefig` is given.
 
 ### 1.2 `load_image()`: pixels, WCS, and metadata
 
-[`load_image()`](../jpod/image_geometry.py#L81) in `image_geometry.py` opens
+[`load_image()`](../jpod/image_geometry.py#L77) in `image_geometry.py` opens
 the FITS file once, selects the science image HDU, and reads its header and
 (unless `read_data=False`) its pixel array. It passes that already-read
 header to
@@ -345,14 +345,14 @@ is used only when the image is explicitly recognized as V band.
 
 | Function | File | Role in this part of the pipeline |
 |---|---|---|
-| `pipeline()` | [`main.py`](../jpod/main.py#L60) | Orchestrates image loading, candidate lookup and overlap filter, measurements, calibration, limit calculation, and detection. |
-| `load_image()` | [`image_geometry.py`](../jpod/image_geometry.py#L81) | Reads the science image/header once, builds WCS, and constructs `ImageInfo`. |
+| `pipeline()` | [`main.py`](../jpod/main.py#L53) | Orchestrates image loading, candidate lookup and overlap filter, measurements, calibration, limit calculation, and detection. |
+| `load_image()` | [`image_geometry.py`](../jpod/image_geometry.py#L77) | Reads the science image/header once, builds WCS, and constructs `ImageInfo`. |
 | `resolve_header_metadata()` | [`metadata.py`](../jpod/fits_header/metadata.py) | Applies a header profile and resolves normalized metadata with source/unit information. |
 | `_get_observatory_code()` | [`metadata.py`](../jpod/fits_header/metadata.py) | Resolves the MPC observing-site code from normalized site metadata. |
 | `measure_image()` | [`image_analysis.py`](../jpod/image_analysis.py#L46) | Estimates background/noise, FWHM, candidate star profiles, and aperture fluxes. |
 | `determine_zero_point()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L46) | Returns a header zero point or calculates one from V50 matches (only without `MAGLIM`). |
 | `calculate_limiting_magnitude()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L212) | Turns unit-aware background, gain, exposure, zero point, 3″ aperture and SNR into \(V_{\rm lim}\). |
-| `add_detection_probability()` | [`detection.py`](../jpod/detection.py#L68) | Uses the selected limit (`MAGLIM` or \(V_{\rm lim}\)) to compute magnitude and combined detection probabilities. |
+| `add_detection_probability()` | [`detection.py`](../jpod/detection.py#L71) | Uses the selected limit (`MAGLIM` or \(V_{\rm lim}\)) to compute magnitude and combined detection probabilities. |
 
 For the detailed operations inside `measure_image()` and the V50 reader/matcher,
 see [Appendix A](#appendix-a-photometry-code-walkthrough).
@@ -617,14 +617,14 @@ sequence below while following one image through `pipeline()`.
 
 ### A.1 From the command line to one FITS file
 
-[`main()`](../jpod/main.py#L374) parses the command-line arguments, chooses
+[`main()`](../jpod/main.py#L331) parses the command-line arguments, chooses
 the working directory and loads the ephemeris dataset. `resolve_path()` turns
 the selected data and output paths into paths relative to that working
 directory (unless they are already absolute). The file selection is either
 the explicitly named `--file` or all `*.fits` and `*.fz` files in the selected
 input directory. With `-j 1` (the default), `main()` calls
-[`pipeline()`](../jpod/main.py#L60) for each file in turn; with more workers,
-[`run_parallel()`](../jpod/main.py#L328) runs it in worker processes, each of
+[`pipeline()`](../jpod/main.py#L53) for each file in turn; with more workers,
+[`run_parallel()`](../jpod/main.py#L286) runs it in worker processes, each of
 which loads the ephemeris dataset once and writes its report to
 `<output_dir>/logs/<image>.log`.
 
@@ -645,7 +645,7 @@ zero point is not itself a limiting magnitude.
 
 ### A.2 Exact work performed by `load_image()`
 
-In [`load_image()`](../jpod/image_geometry.py#L81):
+In [`load_image()`](../jpod/image_geometry.py#L77):
 
 1. `fits.open()` opens the FITS file and selects the image HDU: the primary
    HDU if it has at least two axes; otherwise, among the image extensions
@@ -655,7 +655,7 @@ In [`load_image()`](../jpod/image_geometry.py#L81):
    (the image index of `j-pod-propagate`, and `--header-only`), its data;
    an image HDU without data is an error.
 2. `NAXIS1` and `NAXIS2` supply width and height.
-   [`build_wcs()`](../jpod/image_geometry.py#L60) constructs the pixel-to-sky
+   [`build_wcs()`](../jpod/image_geometry.py#L56) constructs the pixel-to-sky
    coordinate transform from the FITS WCS cards. It drops the deprecated
    `RADECSYS` from a copy of the header when `RADESYS` is also present
    (WCSLIB uses `RADESYS` anyway) and silences only astropy's `datfix`
@@ -854,7 +854,7 @@ When there is no header value,
 `FILTER` names one of the currently accepted V forms. It then verifies
 exposure duration, celestial WCS, measurement data, catalog directory, and at
 least five candidate image stars. Catalog directory resolution is performed
-by [`resolve_v50_catalog_dir()`](../jpod/config.py#L109): prefer the `astap/`
+by [`resolve_v50_catalog_dir()`](../jpod/config.py#L136): prefer the `astap/`
 folder beside the installed/source package; if absent, try `astap/` in the
 selected work directory.
 
@@ -944,7 +944,7 @@ background-estimation uncertainty. Those are explicit limitations, not
 hidden corrections.
 
 Finally, `pipeline()` passes the calculated `v_lim` rather than `args.vlim` to
-[`add_detection_probability()`](../jpod/detection.py#L68) and the plot
+[`add_detection_probability()`](../jpod/detection.py#L71) and the plot
 functions. That function computes \(P_{\rm mag}\) from the asteroid's
 trail-adjusted predicted V and the selected image limit. When the header has
 `MAGLIM`, none of this section runs: `MAGLIM` is passed instead and the
