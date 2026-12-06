@@ -122,6 +122,7 @@ directory by default, or the directory given with `-w/--workdir`.
 | `output/plots/` | Plots, written only with `--savefig` |
 | `output/logs/` | One `<image>.log` per image (terminal report), only with `-j/--workers` > 1 |
 | `output/failed_images.csv` | Images that raised an error, only with `-j/--workers` > 1 |
+| `output/skipped_images.csv` | Images skipped by `--header-only` (incomplete header), with what is missing |
 
 The output directories are created when needed. An image with no NEA
 overlapping it writes no result table. The CSV column names carry their unit
@@ -129,38 +130,99 @@ in brackets (for example `V [mag]`, `SMAA_3sigma [arcsec]`).
 
 ### Workflow
 
-```bash
-# 1. Orbit catalog from the NEOCC .ke1 files (one file per NEA)
-j-pod-catalog --ke1-dir neocc_ke1/ --out catalog/nea_catalog.parquet
+Paths below are examples: `neocc_ke1/` holds the `.ke1` files, `/data/jvar/`
+the FITS images.
 
-# 2. Propagate all NEAs once to all image epochs (parallel; about 0.3-1 s of CPU
-#    per object for ~7000 images)
-j-pod-propagate --catalog catalog/nea_catalog.parquet --images data/ \
+```bash
+# 1. Orbit catalog from the NEOCC .ke1 files (one file per NEA). Without
+#    --skip-unsupported the build stops on the first unusable file and lists all.
+j-pod-catalog --ke1-dir neocc_ke1/ --out catalog/nea_catalog.parquet --skip-unsupported
+
+#    downloads split over several folders: one catalog per folder, then merge
+j-pod-catalog --ke1-dir neocc_ke1_a/ --out catalog/part_a.parquet --skip-unsupported
+j-pod-catalog --ke1-dir neocc_ke1_b/ --out catalog/part_b.parquet --skip-unsupported
+python -m jpod.catalog.merge catalog/part_a.parquet catalog/part_b.parquet \
+  --out catalog/nea_catalog.parquet
+
+# 2. Image index: exposure times, observatory and footprint of every image,
+#    from the headers only (~16 min for ~7000 T80Cam images). Reusable.
+j-pod-index --images /data/jvar/ --out ephemerides/image_index.parquet
+
+#    after adding, removing or replacing images: read only what changed
+j-pod-index --images /data/jvar/ --from ephemerides/image_index.parquet \
+  --out ephemerides/image_index_v2.parquet
+
+# 3. Propagate all NEAs once to all image epochs (~1 s of CPU per object)
+j-pod-propagate --catalog catalog/nea_catalog.parquet \
+  --image-index ephemerides/image_index.parquet \
   --out ephemerides/nea_ephemerides.parquet --workers 8
 
-# 3. Detection probabilities, image by image
-j-pod -e ephemerides/nea_ephemerides.parquet
-j-pod -e ephemerides/nea_ephemerides.parquet -f image.fz --savefig --printtable
-#    in parallel, with FWHM and MAGLIM from the header; images with an incomplete
-#    header are skipped and listed in output/skipped_images.csv
-j-pod -e ephemerides/nea_ephemerides.parquet -j 8 --header-only
-#    after inspecting them: process the skipped images (measured; --vlim as limit)
-j-pod -e ephemerides/nea_ephemerides.parquet -j 3 --image-list output/skipped_images.csv
+#    or index and propagate in one command (the index is then saved as
+#    ephemerides/nea_ephemerides_images.parquet)
+j-pod-propagate --catalog catalog/nea_catalog.parquet --images /data/jvar/ \
+  --out ephemerides/nea_ephemerides.parquet --workers 8
 
-# 4. Totals over all images (optional)
+# 4. Detection probabilities, image by image
+#    all images, FWHM and MAGLIM from the header (no pixels read); images with an
+#    incomplete header are skipped and listed in output/skipped_images.csv
+j-pod -d /data/jvar/ -e ephemerides/nea_ephemerides.parquet -j 3 --header-only
+
+#    one image, with plots and the table printed
+j-pod -d /data/jvar/ -e ephemerides/nea_ephemerides.parquet -f image.fz \
+  --savefig --printtable
+
+#    the skipped images, after inspecting them: measured, with --vlim where MAGLIM
+#    is missing (or add --header-only once their headers are complete)
+j-pod -d /data/jvar/ -e ephemerides/nea_ephemerides.parquet -j 3 \
+  --image-list output/skipped_images.csv --vlim 20.36
+
+# 5. Totals over all images (optional)
 j-pod-summary --tables output/tables --out summary/
+```
+
+Propagation and detection over thousands of images take tens of minutes
+(on the J-VAR set: ~35 min to propagate ~35,000 NEAs, ~27 min of detection
+with `-j 3 --header-only`). Run them so that they survive a closed terminal,
+and follow the log:
+
+```bash
+nohup j-pod-propagate --catalog catalog/nea_catalog.parquet \
+  --image-index ephemerides/image_index.parquet \
+  --out ephemerides/nea_ephemerides.parquet --workers 8 > propagate.log 2>&1 &
+tail -f propagate.log
+```
+
+`tmux` or `screen` work as well. Measuring full images (without
+`--header-only`) needs ~5.5 GB of memory per worker: keep `-j` at most
+(free RAM in GB) / 6.
+
+Quick checks of the outputs:
+
+```bash
+# number of indexed images, and the time range they cover
+python -c "import pandas as pd; i = pd.read_parquet('ephemerides/image_index.parquet'); \
+print(len(i), 'images', i['start_utc'].min(), '->', i['start_utc'].max())"
+# object-image pairs in the dataset, and the run metadata
+python -c "import pandas as pd; d = pd.read_parquet('ephemerides/nea_ephemerides.parquet'); \
+print(len(d), 'pairs,', d['designation'].nunique(), 'NEAs'); print(d.attrs['n_failed'], 'failed')"
+# images skipped by --header-only, by missing keyword
+python -c "import pandas as pd; print(pd.read_csv('output/skipped_images.csv')['missing'].value_counts())"
 ```
 
 `j-pod-catalog` stops if a file has no covariance or uses a non-gravitational
 model other than Yarkovsky A2 (for example radiation pressure A/M), listing every
 such file. With `--skip-unsupported` these files are left out and listed in
 `<out>.rejected.csv`. The A2 unit of NEOCC files (1e-10 au/d², OrbFit's
-convention) was checked on `101955_Bennu.ke1` with
-`validation/check_neocc_ngr.py`; rerun that script if the NEOCC format changes.
+convention) was checked on `101955_Bennu.ke1` and `99942_Apophis.ke1` with
+`validation/check_neocc_ngr.py` (A2 = −4.605e-14 and −2.900e-14 au/d², the
+published values); rerun that script if the NEOCC format changes:
 
-Catalogs built from separate NEOCC downloads can be joined with
-`python -m jpod.catalog.merge a.parquet b.parquet --out catalog.parquet`. An
-object present in several inputs is kept once if its orbit is identical in all
+```bash
+python validation/check_neocc_ngr.py neocc_ke1/99942_Apophis.ke1 neocc_ke1/101955_Bennu.ke1
+```
+
+Catalogs built from separate NEOCC downloads are joined with
+`python -m jpod.catalog.merge` (step 1 above). An object present in several inputs is kept once if its orbit is identical in all
 of them; if the orbits differ (e.g. downloads at different epochs), the merge
 stops and lists them.
 
@@ -181,30 +243,20 @@ Settings in `jpod/config.py` that protect long propagation runs:
   objects in seconds. `validation/diagnose_object.py` shows where a slow
   object spends its steps.
 
-The image index is saved as soon as the headers are read, so a run that stops
-can be restarted with `--image-index` without reading them again.
+#### Image index
 
-To rerun the propagation (e.g. after a catalog update) without reading the
-headers again, pass the image index of an earlier run instead of `--images`:
-`--image-index ephemerides/nea_ephemerides_images.parquet`. It is refused if
-any image was added, removed or modified (size or modification time), or if
-`DATE_OBS` or `TIME_REFERENCE` changed.
+`j-pod-propagate --images` saves the index (`<out>_images.parquet`) as soon as
+the headers are read, so a run that stops can be restarted with
+`--image-index` without reading them again; any saved index, from
+`j-pod-index` or from an earlier propagation, can be passed there. It is
+refused if any image was added, removed or modified (size or modification
+time), or if `DATE_OBS` or `TIME_REFERENCE` changed.
 
-After adding, removing or replacing images, update the index instead of
-re-reading every header: only the new and modified headers are read, and images
-no longer in the folder are dropped (all three lists are printed).
-
-```bash
-j-pod-index --images /path/to/fits \
-    --from ephemerides/nea_ephemerides_images.parquet \
-    --out ephemerides/image_index.parquet
-j-pod-propagate --catalog catalog/nea_catalog.parquet \
-    --image-index ephemerides/image_index.parquet --out ephemerides/nea_ephemerides
-```
-
-`j-pod-index` without `--from` indexes every header. If `DATE_OBS` or
-`TIME_REFERENCE` changed, it refuses `--from`: index from scratch.
-The ephemeris dataset must then be propagated again, since `j-pod` only finds
+`j-pod-index --from OLD` updates a saved index: only the new and modified
+headers are read, and images no longer in the folder are dropped (the three
+lists are printed). If `DATE_OBS` or `TIME_REFERENCE` changed, it refuses
+`--from`: index from scratch (without `--from`). After any change to the image
+set the ephemeris dataset must be propagated again, since `j-pod` only finds
 images that are in it.
 
 `j-pod-propagate` writes `<out>.parquet` (object-image pairs) and
@@ -274,7 +326,11 @@ time mismatch, a missing kernel), with two exceptions:
 - with `j-pod -j N` (N > 1), an image that raises an error (or whose worker
   dies, e.g. for lack of memory) is listed with its error in
   `<output_dir>/failed_images.csv`; the other images go on, and the command
-  then exits with status 1.
+  then exits with status 1. Rerun those images alone with
+  `--image-list <output_dir>/failed_images.csv` once the cause is fixed.
+
+An image skipped by `--header-only` (incomplete header) is not a failure: it is
+listed in `<output_dir>/skipped_images.csv` and the command exits normally.
 
 ### Summary of a run
 
@@ -282,8 +338,9 @@ time mismatch, a missing kernel), with two exceptions:
 
 ```bash
 j-pod-summary --tables output/tables --out summary/
+# compare two runs over the same images, leaving out the skipped ones
 j-pod-summary --tables output/tables --compare output_v2/tables \
-  --exclude images_without_maglim.txt --out summary/
+  --exclude output/skipped_images.csv --out summary/
 ```
 
 It writes to `--out`:
@@ -298,9 +355,9 @@ It writes to `--out`:
   in both runs and their difference.
 
 It also prints the totals and the NEAs that contribute most. `--exclude`
-takes a file with one image name per line, written as the result-table prefix
-(the image file name without extension) or with `.fz`; those images are left
-out of the totals and of the comparison. Images without overlapping NEAs have
+takes a file with one image name per line, or a CSV with an `image` column
+such as `skipped_images.csv` (names with or without `.fz`/`.fits`); those
+images are left out of the totals and of the comparison. Images without overlapping NEAs have
 no result table and therefore do not appear in the summary.
 
 ## Auxiliary scripts

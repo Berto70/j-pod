@@ -395,15 +395,23 @@ columns are carried unchanged. Orbits without covariance, and non-grav models
 other than a Yarkovsky A2 (radiation pressure A/M, comet A1–A3), are
 rejected; see the README for `--skip-unsupported`.
 
-The A2 unit of 1e-10 au/d² is OrbFit's convention. It was checked on NEOCC's
-`101955_Bennu.ke1` with `validation/check_neocc_ngr.py`: NGR A2 =
-−4.604765e-04 gives −4.605e-14 au/d², the published Bennu value.
+The A2 unit of 1e-10 au/d² is OrbFit's convention. It was checked with
+`validation/check_neocc_ngr.py` on NEOCC's `101955_Bennu.ke1` (NGR A2 =
+−4.604765e-04 gives −4.605e-14 au/d², the published Bennu value) and
+`99942_Apophis.ke1` (−2.900129e-04 gives −2.900e-14 au/d²; JPL solution 220:
+−2.901e-14). In both files A2 is a fitted parameter and the covariance is 7×7.
 
 The catalog stores the state, its covariance, H, G, the orbit type, the PHA
 flag, A2 and provenance; its metadata hold the source folder, the SHA-256 of
 the input files, μ and the frame. Catalogs built from separate downloads can
-be joined with `python -m jpod.catalog.merge` (see the README): an object in
-several inputs is kept once only if its orbit is identical in all of them.
+be joined with `python -m jpod.catalog.merge`: an object in several inputs is
+kept once only if its orbit is identical in all of them.
+
+```bash
+j-pod-catalog --ke1-dir neocc_ke1/ --out catalog/nea_catalog.parquet --skip-unsupported
+python -m jpod.catalog.merge catalog/part_a.parquet catalog/part_b.parquet \
+  --out catalog/nea_catalog.parquet
+```
 
 ## 3. Propagate once to every image epoch (`j-pod-propagate`)
 
@@ -433,6 +441,15 @@ removed). A changed `DATE_OBS` or `TIME_REFERENCE` still requires indexing
 from scratch. The `-obs` fallback is recorded in the index but not checked
 there: its effect is the per-image `observatory_code`, which `j-pod` compares
 with the code it resolves for each image (Section 4).
+
+```bash
+j-pod-index --images /data/jvar/ --out ephemerides/image_index.parquet
+j-pod-index --images /data/jvar/ --from ephemerides/image_index.parquet \
+  --out ephemerides/image_index_v2.parquet
+j-pod-propagate --catalog catalog/nea_catalog.parquet \
+  --image-index ephemerides/image_index_v2.parquet \
+  --out ephemerides/nea_ephemerides.parquet --workers 8
+```
 
 ### 3.2 Dynamics (ASSIST)
 
@@ -598,6 +615,24 @@ the others go on, and the command then exits with status 1. The main process
 prints progress every 100 images and the expected number of detections over
 all images.
 
+With `--header-only`, the run also writes `<output_dir>/skipped_images.csv`
+(columns `image`, `missing`): the images whose header lacks the FWHM,
+`MAGLIM`, a zero point or a colour for its filter (Section 1.1). The file is
+written even when it is empty, so that it always belongs to the last run.
+
+`--image-list FILE` restricts a run to the images named in `FILE`, which must
+be in `-d`: one name per line, or a CSV with an `image` column, so that
+`skipped_images.csv` and `failed_images.csv` can be passed directly:
+
+```bash
+# reprocess the skipped images after inspection, measuring them
+j-pod -d /data/jvar/ -e ephemerides/nea_ephemerides.parquet -j 3 \
+  --image-list output/skipped_images.csv --vlim 20.36
+# rerun the images that failed
+j-pod -d /data/jvar/ -e ephemerides/nea_ephemerides.parquet -j 3 --header-only \
+  --image-list output/failed_images.csv
+```
+
 ## 8. Summarize a run (`j-pod-summary`)
 
 [`summarize.py`](../jpod/summarize.py) reads every `<image>_results.csv` of a
@@ -610,12 +645,19 @@ the number of overlapping NEAs, the expected detections and the largest
 `P_det`. Images without overlapping NEAs have no result table (Section 5) and
 do not appear.
 
-`--exclude FILE` leaves out the images listed in the file (one per line, as
-the result-table prefix or with `.fz`), for example images without a header
-`MAGLIM`. `--compare DIR` summarizes a second run over the same images and
+`--exclude FILE` leaves out the images listed in the file (one per line, or a
+CSV with an `image` column such as `skipped_images.csv`; names with or without
+`.fz`/`.fits`), for example the images that were measured instead of read
+from the header. `--compare DIR` summarizes a second run over the same images and
 writes `comparison_per_object.csv`, the difference in expected detections per
 NEA (first run minus second). The command stops if a table lacks `Name` or
 `P_det`, or if any `P_det` is missing.
+
+```bash
+j-pod-summary --tables output/tables --out summary/
+j-pod-summary --tables output/tables --compare output_v2/tables \
+  --exclude output/skipped_images.csv --out summary/
+```
 
 ## Appendix A. Photometry code walkthrough
 
