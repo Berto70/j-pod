@@ -47,6 +47,7 @@ from .photometric_calibration import (
 )
 from .image_analysis import measure_image
 from .ephemeris_dataset import load_ephemeris_dataset
+from .propagator.image_index import find_fits_files
 
 
 def pipeline(
@@ -146,13 +147,13 @@ def pipeline(
             "profiles. Continuing without trailing-loss correction and using "
             "--vlim."
         )
-    # 3.2 Determine the limiting magnitude for the image, either from the header or by estimating it from the image itself (if ZP is present or the image is in V-filter).
-    m_lim =info.header_lim_mag
+    # 3.2 Limiting magnitude: the header MAGLIM (r band) if present; otherwise a
+    #     V-band limit estimated from the image (V filter and a zero point), or --vlim.
+    m_lim = info.header_lim_mag
     v_lim = args.vlim
     if m_lim is not None:
         print(f"Header limiting magnitude: {m_lim:.2f} (filter: {info.filter_name})")
-    else: 
-        # Try to estimate limiting magnitude from the image if possible
+    else:
         workdir = args.workdir.resolve() if args.workdir else Path.cwd()
         catalog_dir = resolve_v50_catalog_dir(workdir)
         zero_point = determine_zero_point(info, measurements, catalog_dir)
@@ -233,14 +234,12 @@ def pipeline(
     add_detection_probability(table, info, v_lim, m_lim, args.sigmav)
     survivors = np.asarray(table["P_det"], dtype=float) >= args.pmin
     table["detectable"] = survivors
-    n_surv = int(survivors.sum())
-    print(f"{n_surv} of {len(table)} objects have P_det >= {args.pmin}"
-          f"(V_lim = {v_lim}, sigma_V = {args.sigmav})")
+    limit_text = f"MAGLIM = {m_lim:.2f} (r)" if m_lim is not None else f"V_lim = {v_lim:.2f}"
+    print(f"{int(survivors.sum())} of {len(table)} objects have P_det >= {args.pmin} "
+          f"({limit_text}, sigma_V = {args.sigmav})")
     print(f"Expected number of detections: {np.nansum(table['P_det']):.2f}")
-    table.sort("P_det", reverse=True) # sort by P_det desc
-    survivors = np.asarray(table["detectable"], dtype=bool) #rebuilt after sorting
-
-
+    table.sort("P_det", reverse=True)
+    survivors = np.asarray(table["detectable"], dtype=bool)  # in the sorted order
 
     # 6. Candidate and detection-probability plots.
     if args.savefig:
@@ -329,9 +328,7 @@ def run_parallel(fits_files, args, output_dir, workdir):
         sys.exit(1)
 
 
-
 def main():
-
     args = create_parser().parse_args()
 
     workdir = args.workdir.resolve() if args.workdir else Path.cwd()
@@ -344,19 +341,11 @@ def main():
     fits_dir = resolve_path(args.dir, workdir, default_subdir="data")
     output_dir = resolve_path(args.output_dir, workdir, default_subdir="output")
 
-    output_dir.mkdir(parents=True, exist_ok=True) # create if not exist
-    (output_dir / "plots").mkdir(exist_ok=True) # create if not exist
+    output_dir.mkdir(parents=True, exist_ok=True)
+    (output_dir / "plots").mkdir(exist_ok=True)
     (output_dir / "tables").mkdir(exist_ok=True)
 
-    fits_files = (
-        [fits_dir / args.file]
-        if args.file
-        else sorted(
-            path
-            for pattern in ("*.fits", "*.fz")
-            for path in fits_dir.glob(pattern)
-        )
-    )
+    fits_files = [fits_dir / args.file] if args.file else find_fits_files(fits_dir)
 
     if not fits_files:
         print(f"No FITS files found in {fits_dir}")
@@ -369,6 +358,7 @@ def main():
             print("")
         return
     run_parallel(fits_files, args, output_dir, workdir)
+
 
 if __name__ == "__main__":
     main()
