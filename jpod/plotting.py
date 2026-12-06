@@ -6,7 +6,7 @@ import astropy.units as u
 from astropy.visualization import AsinhStretch, ImageNormalize, ZScaleInterval
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.patches import Circle, Ellipse
+from matplotlib.patches import Ellipse
 from matplotlib.lines import Line2D
 
 

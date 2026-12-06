@@ -348,7 +348,7 @@ is used only when the image is explicitly recognized as V band.
 | `pipeline()` | [`main.py`](../jpod/main.py#L60) | Orchestrates image loading, candidate lookup and overlap filter, measurements, calibration, limit calculation, and detection. |
 | `load_image()` | [`image_geometry.py`](../jpod/image_geometry.py#L81) | Reads the science image/header once, builds WCS, and constructs `ImageInfo`. |
 | `resolve_header_metadata()` | [`metadata.py`](../jpod/fits_header/metadata.py) | Applies a header profile and resolves normalized metadata with source/unit information. |
-| `get_observatory_code()` | [`metadata.py`](../jpod/fits_header/metadata.py) | Resolves the MPC observing-site code from normalized site metadata. |
+| `_get_observatory_code()` | [`metadata.py`](../jpod/fits_header/metadata.py) | Resolves the MPC observing-site code from normalized site metadata. |
 | `measure_image()` | [`image_analysis.py`](../jpod/image_analysis.py#L46) | Estimates background/noise, FWHM, candidate star profiles, and aperture fluxes. |
 | `determine_zero_point()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L46) | Returns a header zero point or calculates one from V50 matches (only without `MAGLIM`). |
 | `calculate_limiting_magnitude()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L212) | Turns unit-aware background, gain, exposure, zero point, 3″ aperture and SNR into \(V_{\rm lim}\). |
@@ -663,8 +663,8 @@ In [`load_image()`](../jpod/image_geometry.py#L81):
    the first axis is stored in arcseconds per pixel. The code currently
    treats that as a representative scale for both axes.
 5. `load_obscodes_safe()` reads the MPC observatory list, then
-   `get_observatory_code()` resolves the site code.
-6. `get_obs_times()` determines the timestamp, its reference within the
+   `_get_observatory_code()` resolves the site code.
+6. `_get_observation_times()` determines the timestamp, its reference within the
    exposure, and the exposure interval.
 7. The loader extracts the supported photometry-related header cards,
    classifies units from `BUNIT` and relevant comments, then returns all of
@@ -684,7 +684,7 @@ classification describes the existing values; it does not transform them.
 
 ### A.3 Observatory lookup, one helper level deeper
 
-[`get_observatory_code()`](../jpod/fits_header/metadata.py) follows a
+[`_get_observatory_code()`](../jpod/fits_header/metadata.py) follows a
 fixed priority:
 
 1. Try `OBSCODE`, `MPCCODE`, and `OBS-CODE`; accept a code matching three
@@ -707,7 +707,7 @@ the photometric zero point.
 
 ### A.4 Time interpretation, one helper level deeper
 
-[`get_obs_times()`](../jpod/fits_header/metadata.py) asks
+[`_get_observation_times()`](../jpod/fits_header/metadata.py) asks
 [`get_header_time()`](../jpod/fits_header/metadata.py) to scan
 `TIME_KEYWORDS` in order. `get_header_time()` delegates parsing to
 [`_read_time()`](../jpod/fits_header/metadata.py) for ISO strings,
@@ -721,7 +721,7 @@ unclear time is assumed to be the exposure start.
 [`get_exposure_time()`](../jpod/fits_header/metadata.py) searches
 `EXPTIME`, `EXPOSURE`, and `EXPTIM`, accepting a positive numeric value and
 expressing it in seconds. From that duration and the timestamp reference,
-`get_obs_times()` calculates `start_obs` and `end_obs`. Thus a header
+`_get_observation_times()` calculates `start_obs` and `end_obs`. Thus a header
 timestamp at mid-exposure is not mistakenly treated as the start when the
 keyword or comment identifies its meaning.
 

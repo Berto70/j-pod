@@ -12,11 +12,7 @@ from astropy.time import Time
 from astropy.wcs import WCS, FITSFixedWarning
 from astropy.wcs.utils import proj_plane_pixel_scales
 from .fits_header.obscodes import load_obscodes_safe
-from .fits_header.metadata import (
-    ImageUnitKind,
-    _classify_image_units,
-    resolve_header_metadata,
-)
+from .fits_header.metadata import ImageUnitKind, resolve_header_metadata
 
 
 @dataclass
@@ -220,12 +216,6 @@ def describe_units(info: ImageInfo) -> list[str]:
             "catalog-based zero-point calibration require recognized units."
         )
     return lines
-
-
-def search_radius(info: ImageInfo, margin=0 * u.arcmin):
-    """Radius of the circle containing the whole image, plus a margin."""
-    distances = info.center.separation(info.corners)
-    return np.max(distances).deg * u.deg + margin
 
 
 def sky_direction_angle(w: WCS, coords, position_angle, step=10 * u.arcsec):

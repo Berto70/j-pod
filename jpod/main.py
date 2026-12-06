@@ -47,16 +47,6 @@ from .image_analysis import measure_image
 from .ephemeris_dataset import load_ephemeris_dataset
 
 
-def _ensure_pixel_trail_length(info, table):
-    """Restore the pixel trail column if a downstream step removed it."""
-    if "trail_length [px]" not in table.colnames:
-        print(
-            "Warning: pixel trail length is missing; recalculating trail lengths "
-            "before saving."
-        )
-        compute_trail_length(info, table)
-
-
 def pipeline(
     fits_file: str,
     args: argparse.Namespace,
@@ -291,10 +281,8 @@ def pipeline(
                 output_file=f"{prefix}_zoom.png" if args.savefig else None,
                 show=False 
                 )   
-        #plt.show()
 
     # 7. Save only the compact, user-facing result columns to CSV.
-    _ensure_pixel_trail_length(info, table)
     csv_file = f"{prefix}_results.csv"
     save_table_csv(table, output_dir / "tables", csv_file, OUTPUT_COLUMNS)
     print(f"\nTable saved to {output_dir}/tables/{csv_file}")

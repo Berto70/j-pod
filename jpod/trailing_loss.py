@@ -1,16 +1,8 @@
-"""Estimate stellar FWHM and asteroid trailing loss."""
+"""Trailing loss of a moving object (Jones et al. 2018)."""
 
 import numpy as np
 import astropy.units as u
 from astropy.table import Column
-
-from .image_analysis import measure_image
-from .image_geometry import ImageInfo
-
-
-def compute_fwhm(image_info: ImageInfo) -> float | None:
-    """Return FWHM from the shared image-measurement pass."""
-    return measure_image(image_info).fwhm_pixels
 
 
 def add_trailing_loss(

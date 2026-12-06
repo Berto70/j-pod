@@ -209,12 +209,6 @@ def resolve_header_metadata(
     )
 
 
-def get_observatory_code(header, fallback_code=None, obscodes=None):
-    """Compatibility helper for callers that only need the resolved site."""
-    profile = select_header_profile(header)
-    return _get_observatory_code(header, profile, fallback_code, obscodes)
-
-
 def get_header_time(header, override=None):
     """Return (time, keyword, semantic reference, comment) from the header."""
     if override:
@@ -293,14 +287,6 @@ def _select_trail_duration(
         if duration is not None:
             return duration, source
     return None, None
-
-
-def get_obs_times(header, time_reference=None, date_obs_override=None):
-    """Compatibility helper returning the historical five observation fields."""
-    date_obs, start_obs, end_obs, exptime, source, _ = _get_observation_times(
-        header, time_reference, date_obs_override
-    )
-    return date_obs, start_obs, end_obs, exptime, source
 
 
 def _get_observation_times(header, time_reference, date_obs_override):

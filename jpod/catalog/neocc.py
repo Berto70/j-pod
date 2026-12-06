@@ -34,7 +34,6 @@ MU_SUN_AU3_D2 = GAUSS_K**2
 # -4.605e-14 au/d^2, the published Bennu value (validation/check_neocc_ngr.py).
 OEF_A2_UNIT_AU_D2 = 1.0e-10
 
-KEP_NAMES = ("a", "e", "i", "Omega", "omega", "M")
 _ANGLE_SLOTS = (2, 3, 4, 5)  # elements written in degrees
 
 

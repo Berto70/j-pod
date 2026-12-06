@@ -37,9 +37,6 @@ def _positive_float(value: str) -> float:
 
 def create_parser() -> argparse.ArgumentParser:
     """Parsing CLI arguments."""
-
-    # project_root = Path(__file__).resolve().parent.parent
-
     parser = argparse.ArgumentParser(formatter_class=argparse.RawTextHelpFormatter)
 
     parser.add_argument("-w", "--workdir", type=Path, default=None, help="Working directory. Defaults to the current folder")
