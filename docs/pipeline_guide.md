@@ -415,7 +415,15 @@ them again. `--image-index PATH` (instead of `--images`) reuses a saved index.
 It is refused, with the list of differences, if it was made with a different
 `DATE_OBS`, `TIME_REFERENCE` or `-obs` fallback, if an indexed file is missing
 or changed size or modification time, or if a FITS file was added to an
-indexed folder; then re-index with `--images`.
+indexed folder.
+
+`update_image_index` (CLI `j-pod-index --images DIR --from OLD --out NEW`)
+brings a saved index up to date without reading every header: rows of
+unchanged files are copied, new and modified files are read again, and files
+no longer in the folder are dropped. The result is identical to a full
+re-index (checked on synthetic images with one file added, one modified and one
+removed). A changed `DATE_OBS`, `TIME_REFERENCE` or `-obs` still requires
+indexing from scratch.
 
 ### 3.2 Dynamics (ASSIST)
 

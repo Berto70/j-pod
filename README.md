@@ -185,7 +185,24 @@ To rerun the propagation (e.g. after a catalog update) without reading the
 headers again, pass the image index of an earlier run instead of `--images`:
 `--image-index ephemerides/nea_ephemerides_images.parquet`. It is refused if
 any image was added, removed or modified (size or modification time), or if
-`DATE_OBS`, `TIME_REFERENCE` or `-obs` changed; then re-index with `--images`.
+`DATE_OBS`, `TIME_REFERENCE` or `-obs` changed.
+
+After adding, removing or replacing images, update the index instead of
+re-reading every header: only the new and modified headers are read, and images
+no longer in the folder are dropped (all three lists are printed).
+
+```bash
+j-pod-index --images /path/to/fits \
+    --from ephemerides/nea_ephemerides_images.parquet \
+    --out ephemerides/image_index.parquet
+j-pod-propagate --catalog catalog/nea_catalog.parquet \
+    --image-index ephemerides/image_index.parquet --out ephemerides/nea_ephemerides
+```
+
+`j-pod-index` without `--from` indexes every header. If `DATE_OBS`,
+`TIME_REFERENCE` or `-obs` changed, it refuses `--from`: index from scratch.
+The ephemeris dataset must then be propagated again, since `j-pod` only finds
+images that are in it.
 
 `j-pod-propagate` writes `<out>.parquet` (object-image pairs) and
 `<out>_images.parquet` (every propagated image with its exposure interval,
