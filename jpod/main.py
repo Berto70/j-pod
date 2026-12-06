@@ -355,7 +355,7 @@ def run_parallel(fits_files, args, output_dir, workdir):
         failed_path = output_dir / "failed_images.csv"
         with open(failed_path, "w") as handle:
             handle.write("image,error\n")
-            for name, error in failures:
+            for name, error in sorted(failures):
                 handle.write(f"{name},\"{error.replace(chr(34), chr(39))}\"\n")
         print(f"ERROR: {len(failures)} images failed (see {failed_path}).")
         sys.exit(1)

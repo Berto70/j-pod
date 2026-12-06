@@ -452,6 +452,8 @@ def run_propagation(catalog, image_index, settings, n_workers, object_timeout_s)
     if parts:
         dataset = pd.DataFrame({name: np.concatenate([part[name] for part in parts])
                                 for name in OUTPUT_COLUMNS})
+        # Workers finish in any order: sort so that a rerun gives the same file.
+        dataset = dataset.sort_values(["image", "designation"], kind="stable", ignore_index=True)
     else:
         dataset = pd.DataFrame(columns=OUTPUT_COLUMNS)
     unconstrained_table = pd.DataFrame(
@@ -572,7 +574,8 @@ def main(argv=None):
               f"left out of the dataset and listed in {unconstrained_path}")
     if failures:
         failed_path = args.out.with_suffix(".failed.csv")
-        pd.DataFrame(failures, columns=["designation", "error"]).to_csv(failed_path, index=False)
+        (pd.DataFrame(failures, columns=["designation", "error"])
+         .sort_values("designation").to_csv(failed_path, index=False))
         print(f"ERROR: {len(failures)} objects failed (see {failed_path}); "
               "the dataset is marked incomplete.")
         sys.exit(1)
