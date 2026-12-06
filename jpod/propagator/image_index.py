@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from ..config import DATE_OBS, OBSCODES_JSON, TIME_REFERENCE
+from ..config import DATE_OBS, OBSCODES_JSON, OBSERVATORY_FALLBACK, TIME_REFERENCE
 from ..image_geometry import load_image
 
 FITS_PATTERNS = ("*.fits", "*.fz")
@@ -21,13 +21,19 @@ def find_fits_files(folder):
     return sorted(p for pattern in FITS_PATTERNS for p in Path(folder).glob(pattern))
 
 
-def _index_settings(observatory_fallback):
-    """Settings that change what the index contains; saved with it, checked on reuse."""
+def _index_settings():
+    """Time settings that change the indexed epochs; saved with the index and
+    checked on reuse. The observatory fallback is not among them: its effect is
+    the per-image observatory_code column, which j-pod compares with the code it
+    resolves for each image."""
     return {
         "index_date_obs": str(DATE_OBS),
         "index_time_reference": str(TIME_REFERENCE),
-        "index_observatory_fallback": str(observatory_fallback),
     }
+
+
+def _index_attrs(observatory_fallback):
+    return {**_index_settings(), "index_observatory_fallback": str(observatory_fallback)}
 
 
 def index_images(fits_files, observatory_fallback):
@@ -58,7 +64,7 @@ def index_images(fits_files, observatory_fallback):
             }
         )
     index = pd.DataFrame(rows)
-    index.attrs = _index_settings(observatory_fallback)
+    index.attrs = _index_attrs(observatory_fallback)
     _check_index(index)
     return index
 
@@ -75,7 +81,7 @@ def _check_index(index):
         raise ValueError(f"exposure end is not after start for: {', '.join(bad)}")
 
 
-def _read_saved_index(index_path, observatory_fallback):
+def _read_saved_index(index_path):
     """A saved index, checked for file stamps and for the settings it was made with."""
     index = pd.read_parquet(index_path)
     missing_columns = {"path", "file_size", "file_mtime_ns"} - set(index.columns)
@@ -84,7 +90,7 @@ def _read_saved_index(index_path, observatory_fallback):
             f"{index_path} has no file stamps ({', '.join(sorted(missing_columns))}): "
             "it was written by an older version. Re-index once with --images."
         )
-    expected = _index_settings(observatory_fallback)
+    expected = _index_settings()
     saved = {key: index.attrs.get(key) for key in expected}
     if saved != expected:
         raise ValueError(
@@ -102,7 +108,7 @@ def update_image_index(index_path, folder, observatory_fallback):
     read. Indexed files that are no longer in `folder` are dropped. Returns the
     new index and a dict listing what was added, re-read and dropped.
     """
-    old = _read_saved_index(index_path, observatory_fallback)
+    old = _read_saved_index(index_path)
     files = [path.resolve() for path in find_fits_files(folder)]
     if not files:
         raise FileNotFoundError(f"No FITS files in {folder}")
@@ -130,7 +136,7 @@ def update_image_index(index_path, folder, observatory_fallback):
     else:
         index = kept.reset_index(drop=True)
     index = index.sort_values("path", ignore_index=True)
-    index.attrs = _index_settings(observatory_fallback)
+    index.attrs = _index_attrs(observatory_fallback)
     _check_index(index)
     report = {
         "reused": len(reused),
@@ -141,15 +147,15 @@ def update_image_index(index_path, folder, observatory_fallback):
     return index, report
 
 
-def load_image_index(index_path, observatory_fallback):
+def load_image_index(index_path):
     """Reuse a saved index (e.g. <dataset>_images.parquet) without reading headers.
 
-    It is accepted only if it was made with the same DATE_OBS, TIME_REFERENCE and
-    observatory fallback, every indexed file still exists with the same size and
-    modification time, and no FITS file was added to the indexed folders.
-    Otherwise this raises, listing what changed: re-index with --images.
+    It is accepted only if it was made with the same DATE_OBS and TIME_REFERENCE,
+    every indexed file still exists with the same size and modification time,
+    and no FITS file was added to the indexed folders. Otherwise this raises,
+    listing what changed.
     """
-    index = _read_saved_index(index_path, observatory_fallback)
+    index = _read_saved_index(index_path)
 
     problems = []
     for row in index.itertuples():
@@ -186,8 +192,9 @@ def main(argv=None):
                              "omit to index every header")
     parser.add_argument("--out", type=Path, required=True,
                         help="New index (.parquet), for j-pod-propagate --image-index")
-    parser.add_argument("-obs", "--observatory", type=str, default='Z32',
-                        help="Fallback observatory code; must match the one the saved index used")
+    parser.add_argument("-obs", "--observatory", type=str, default=OBSERVATORY_FALLBACK,
+                        help="Observatory code for headers with neither a code nor a known site "
+                             f"(default {OBSERVATORY_FALLBACK})")
     args = parser.parse_args(argv)
 
     if args.from_index is not None and args.out.resolve() == args.from_index.resolve():

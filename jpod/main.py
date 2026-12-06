@@ -77,9 +77,10 @@ def pipeline(
           )
     print()
     # 2.2 NEAs predicted near this image by the precomputed ASSIST propagation
-    #    (coarse cut already applied); the exposure times are checked against it.
+    #    (coarse cut already applied); the exposure times and the observatory
+    #    code are checked against it.
     table = ephemerides.table_for_image(
-        Path(fits_file).name, info.start_obs, info.end_obs
+        Path(fits_file).name, info.start_obs, info.end_obs, info.observatory_code
     )
     print(f"{len(table)} NEAs from the ephemeris dataset are near this field.")
     if len(table) == 0:

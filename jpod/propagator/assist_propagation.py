@@ -53,6 +53,7 @@ from ..config import (
     OBJECT_TIMEOUT_S,
     SLOW_OBJECT_S,
     NONGRAV_G_PARAMS,
+    OBSERVATORY_FALLBACK,
     PLANET_EPHEMERIS,
 )
 from .ephemeris import (
@@ -494,8 +495,9 @@ def main(argv=None):
                              "reading the headers; refused if any image or time setting changed")
     parser.add_argument("--out", type=Path, required=True, help="Output ephemeris dataset (.parquet)")
     parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
-    parser.add_argument("-obs", "--observatory", type=str, default=None,
-                        help="Fallback observatory code when header/site lookup finds none")
+    parser.add_argument("-obs", "--observatory", type=str, default=OBSERVATORY_FALLBACK,
+                        help="Observatory code for headers with neither a code nor a known site "
+                             f"(default {OBSERVATORY_FALLBACK}); used when indexing with --images")
     parser.add_argument("--planets", type=Path, default=PLANET_EPHEMERIS, help="DE440 .bsp")
     parser.add_argument("--asteroids", type=Path, default=ASTEROID_EPHEMERIS, help="sb441-n16.bsp")
     parser.add_argument("--no-asteroid-perturbers", action="store_true",
@@ -511,7 +513,7 @@ def main(argv=None):
     if args.limit is not None:
         catalog = catalog.iloc[: args.limit]
     if args.image_index is not None:
-        image_index = load_image_index(args.image_index, args.observatory)
+        image_index = load_image_index(args.image_index)
         print(f"Reusing the image index {args.image_index} ({len(image_index)} images, "
               "files unchanged).", flush=True)
     else:

@@ -185,7 +185,7 @@ To rerun the propagation (e.g. after a catalog update) without reading the
 headers again, pass the image index of an earlier run instead of `--images`:
 `--image-index ephemerides/nea_ephemerides_images.parquet`. It is refused if
 any image was added, removed or modified (size or modification time), or if
-`DATE_OBS`, `TIME_REFERENCE` or `-obs` changed.
+`DATE_OBS` or `TIME_REFERENCE` changed.
 
 After adding, removing or replacing images, update the index instead of
 re-reading every header: only the new and modified headers are read, and images
@@ -199,8 +199,8 @@ j-pod-propagate --catalog catalog/nea_catalog.parquet \
     --image-index ephemerides/image_index.parquet --out ephemerides/nea_ephemerides
 ```
 
-`j-pod-index` without `--from` indexes every header. If `DATE_OBS`,
-`TIME_REFERENCE` or `-obs` changed, it refuses `--from`: index from scratch.
+`j-pod-index` without `--from` indexes every header. If `DATE_OBS` or
+`TIME_REFERENCE` changed, it refuses `--from`: index from scratch.
 The ephemeris dataset must then be propagated again, since `j-pod` only finds
 images that are in it.
 
@@ -209,7 +209,8 @@ images that are in it.
 observatory code and footprint). Both carry the run settings, software
 versions and catalog checksum as metadata. Rerun it whenever the image set, the
 catalog or `DATE_OBS`/`TIME_REFERENCE` in `jpod/config.py` change: `j-pod`
-checks that each image's exposure times agree with the dataset to 1 ms. If any
+checks that each image's exposure times agree with the dataset to 1 ms and that
+its observatory code is the one propagated. If any
 object fails to propagate, the failures are listed in `<out>.failed.csv`, the
 command exits with status 1, and `j-pod` refuses the dataset unless
 `--allow-incomplete-ephemerides` is given.
@@ -224,7 +225,7 @@ command exits with status 1, and `j-pod` refuses the dataset unless
 | `--output_dir` | `<workdir>/output` | Output directory |
 | `-j`, `--workers` | 1 | Images processed in parallel. A measured full T80Cam image needs ~5.5 GB of memory: use at most (free RAM in GB) / 6, unless `--header-only` |
 | `--header-only` | off | Take the FWHM and the limiting magnitude from the header (FWHM card and `MAGLIM`) without reading or measuring the pixels; images whose header lacks either are measured as usual. Pixels are still read for `--savefig` |
-| `-obs`, `--observatory` | none | Fallback MPC observatory code, used only if neither the header nor the site lookup yields one (otherwise geocentric `500` is used). Use the same value for `j-pod-propagate` |
+| `-obs`, `--observatory` | Z32 | Fallback MPC observatory code, used only if neither the header nor the site lookup yields one (`OBSERVATORY_FALLBACK` in `jpod/config.py`, shared with `j-pod-index` and `j-pod-propagate`) |
 | `-e`, `--ephemerides` | (required) | Ephemeris dataset from `j-pod-propagate` |
 | `--allow-incomplete-ephemerides` | off | Accept a dataset in which some objects failed to propagate |
 | `--vlim` | 21.5 | Fallback limiting magnitude (V) used when no header `MAGLIM` or automatic estimate is available |

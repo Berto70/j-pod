@@ -38,8 +38,11 @@ class EphemerisDataset:
             )
         self._groups = self.rows.groupby("image").indices
 
-    def table_for_image(self, image_name, start_obs, end_obs):
-        """QTable in the pipeline's column convention for one image."""
+    def table_for_image(self, image_name, start_obs, end_obs, observatory_code):
+        """QTable in the pipeline's column convention for one image.
+
+        The image's exposure start/end and observatory code must be those the
+        dataset was propagated for."""
         if image_name not in self.images.index:
             raise KeyError(
                 f"{image_name} is not in the ephemeris dataset {self.path}; "
@@ -57,6 +60,13 @@ class EphemerisDataset:
                     "ephemeris dataset; the header or the time settings changed since "
                     "propagation. Rerun j-pod-propagate."
                 )
+        if str(entry["observatory_code"]) != str(observatory_code):
+            raise ValueError(
+                f"{image_name}: observatory code {observatory_code} differs from the "
+                f"ephemeris dataset's {entry['observatory_code']}; the header or the "
+                "-obs fallback changed since propagation. Rerun j-pod-propagate, or "
+                "pass the same -obs."
+            )
         rows = self.rows.iloc[self._groups.get(image_name, np.array([], dtype=int))]
         return _to_table(rows, self.rows.attrs.get("created_utc", ""))
 

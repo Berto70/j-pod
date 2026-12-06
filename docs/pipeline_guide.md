@@ -117,8 +117,8 @@ new card aliases and units to a profile when a survey convention is verified.
 The metadata resolver checks explicit observatory-code cards first, then
 normalizes site coordinates and names for `find_code()` in
 `fits_header/obscodes.py`. If no unambiguous list match exists, the
-user-supplied `--observatory` value is used; otherwise geocentric MPC code
-`500` is used with a warning. The observatory code is for ephemeris
+`--observatory` value is used (default `OBSERVATORY_FALLBACK` = Z32 in
+`jpod/config.py`, shared by `j-pod`, `j-pod-index` and `j-pod-propagate`). The observatory code is for ephemeris
 calculations and is separate from image photometry.
 
 #### Observation-time metadata
@@ -413,7 +413,7 @@ The index is saved as `<out>_images.parquet` as soon as the headers are read,
 before any propagation, so a run that stops can be restarted without reading
 them again. `--image-index PATH` (instead of `--images`) reuses a saved index.
 It is refused, with the list of differences, if it was made with a different
-`DATE_OBS`, `TIME_REFERENCE` or `-obs` fallback, if an indexed file is missing
+`DATE_OBS` or `TIME_REFERENCE`, if an indexed file is missing
 or changed size or modification time, or if a FITS file was added to an
 indexed folder.
 
@@ -422,8 +422,10 @@ brings a saved index up to date without reading every header: rows of
 unchanged files are copied, new and modified files are read again, and files
 no longer in the folder are dropped. The result is identical to a full
 re-index (checked on synthetic images with one file added, one modified and one
-removed). A changed `DATE_OBS`, `TIME_REFERENCE` or `-obs` still requires
-indexing from scratch.
+removed). A changed `DATE_OBS` or `TIME_REFERENCE` still requires indexing
+from scratch. The `-obs` fallback is recorded in the index but not checked
+there: its effect is the per-image `observatory_code`, which `j-pod` compares
+with the code it resolves for each image (Section 4).
 
 ### 3.2 Dynamics (ASSIST)
 
@@ -517,7 +519,8 @@ dataset unless `--allow-incomplete-ephemerides` is given.
 as the table the rest of the pipeline expects (`RA`, `DEC`, `RA_end`,
 `DEC_end`, rates, `V`, `H`, ellipse columns, `class = NEA`, `sub-class` =
 NEOCC orbit type). It first checks that the header's exposure start and end
-agree with the dataset to 1 ms. An image absent from `<dataset>_images.parquet`
+agree with the dataset to 1 ms, and that the image's observatory code is the
+one the dataset was propagated for. An image absent from `<dataset>_images.parquet`
 is an error; an image present without rows has no candidates, and `pipeline()`
 returns without measuring it or writing a table. This step runs right after
 `load_image()` (Section 1.1).
@@ -698,8 +701,8 @@ fixed priority:
    location match is unavailable, the code can compare significant words in
    `TELESCOP`/`OBSERVAT` to site names. Ambiguous name matches at different
    locations are not guessed.
-4. If there is no unique list match, use the `--observatory` argument, if
-   supplied; otherwise print a warning and use geocentric code `500`.
+4. If there is no unique list match, use the `--observatory` argument
+   (default `OBSERVATORY_FALLBACK`, Z32).
 
 `load_obscodes_safe()` catches missing/unreadable-list errors and reports
 them, allowing the direct header code or manual fallback still to be used.

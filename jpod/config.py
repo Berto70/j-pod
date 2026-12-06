@@ -38,6 +38,12 @@ ZOOM_OBJECTS = ["2002LE46", "2001QY177", "2020UL3"]
 DATE_OBS = None         # None: read it from the header, or force it (UTC string)
 TIME_REFERENCE = None   # what DATE-OBS (or similar keywords) means: "start", "mid" or "end"
 
+# Observatory code used when a header has neither a valid MPC code nor a site
+# (longitude/latitude or name) found in the MPC list. T80Cam headers give the
+# OAJ coordinates, which resolve to Z32 by themselves. Shared by j-pod,
+# j-pod-index and j-pod-propagate (-obs overrides it).
+OBSERVATORY_FALLBACK = "Z32"
+
 # MPC list used to infer an observatory code when no valid code is in the header.
 PROJECT_DIR = Path(__file__).resolve().parent
 OBSCODES_JSON = PROJECT_DIR / "fits_header" / "obscodes_extended.json"

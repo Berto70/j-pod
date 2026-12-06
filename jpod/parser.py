@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
+from .config import OBSERVATORY_FALLBACK
 
 
 def resolve_path(path, workdir, default_subdir=None):
@@ -53,8 +54,9 @@ def create_parser() -> argparse.ArgumentParser:
                         + "and MAGLIM) without reading or measuring the pixels; images whose header\n"
                         + "lacks either are measured as usual. Pixels are still read for --savefig.")
 
-    parser.add_argument("-obs", "--observatory", type=str, default='Z32',
-                        help="Fallback observatory code when header/site lookup finds none")
+    parser.add_argument("-obs", "--observatory", type=str, default=OBSERVATORY_FALLBACK,
+                        help="Observatory code for headers with neither a code nor a known site\n"
+                        + f"(default {OBSERVATORY_FALLBACK}); must give the code the ephemeris dataset used")
     parser.add_argument(
         "-e", "--ephemerides",
         type=Path,
