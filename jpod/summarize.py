@@ -13,8 +13,9 @@ Reads every <image>_results.csv in --tables and writes to --out:
 * per_image.csv   per image: number of overlapping NEAs, expected detections
 
 and prints the totals and the objects that contribute most. --exclude takes a
-file with one image name per line (with or without .fz/.fits); those images are left
-out of the totals and the comparison (e.g. images without a header MAGLIM).
+file with one image name per line, or a CSV with an "image" column such as
+j-pod's skipped_images.csv (names with or without .fz/.fits); those images are
+left out of the totals and the comparison.
 --compare gives the totals of a second run over the same images, and the
 objects whose expected detections differ most.
 """
@@ -76,9 +77,15 @@ def per_image(pairs):
 
 
 def read_exclude(path):
+    """Image names to leave out: one per line, or the 'image' column of a CSV
+    (such as j-pod's skipped_images.csv); with or without .fz/.fits."""
     if path is None:
         return set()
-    names = [line.strip() for line in Path(path).read_text().splitlines() if line.strip()]
+    path = Path(path)
+    if path.suffix == ".csv":
+        names = pd.read_csv(path, dtype={"image": str})["image"].tolist()
+    else:
+        names = [line.strip() for line in path.read_text().splitlines() if line.strip()]
     return {name.removesuffix(".fz").removesuffix(".fits") for name in names}
 
 
