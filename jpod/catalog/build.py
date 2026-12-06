@@ -25,7 +25,7 @@ from .neocc import (
     read_ke1,
 )
 
-STATE_COLUMNS = ["x", "y", "z", "vx", "vy", "vz"]
+STATE_COLUMNS = ("x", "y", "z", "vx", "vy", "vz")  # catalog state columns, in this order
 
 # OrbFit nmod = 1: NGR = (A/M [m^2/t], A2 [1e-10 au/d^2]); LSP fitted index 2 = A2.
 _NMOD_RAD_YARKO = 1

@@ -328,11 +328,10 @@ def filter_in_image(table, info: ImageInfo):
     return table[keep]
 
 def compute_trail_length(info: ImageInfo, table):
-    """Compute the length (in pixels and arcseconds) of the trail produced by an object during the exposure. 
-    It can be computed in two ways: 
-    1) by using the starting and ending pixels, computing their distance and converting it to arcseconds using pixel_scale
-    2) by multiplying sky_speed * exp_time and converting it to arcseconds and then to pixels. 
-    We prefer the second way. 
+    """Add the trail length during the exposure, in arcsec ('trail_length') and
+    pixels ('trail_length [px]'): sky_speed times the trail duration chosen from
+    the header (TEXPTIME, the observation interval or EXPTIME; see metadata.py).
+    NaN when no duration is known.
     """
     exposure_duration = (
         info.trail_duration

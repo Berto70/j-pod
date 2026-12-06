@@ -1,7 +1,7 @@
 """Explore FWHM and sky-limited depth for a J-PLUS image.
 
 Run from the repository root with:
-    python -m jpod.jplus_image_diagnostic [path/to/image.fz]
+    python -m jpod.helpers.jplus_image_diagnostic [path/to/image.fz]
 
 The reported 3-arcsec-aperture magnitude is a sky-Poisson-only estimate for
 comparison with the J-PLUS DR3 5-sigma, 3-arcsec-aperture reference. It uses

@@ -25,7 +25,7 @@ def _ecliptic_to_icrs_matrix():
                     [0.0, c, -s],
                     [0.0, s, c]])
 R_ECL2ICRS = _ecliptic_to_icrs_matrix()
-R_ICRS2ECL = R_ECL2ICRS.T  # Use the transpose for the inverse rotation because these axes are orthonormal.
+R_ICRS2ECL = R_ECL2ICRS.T  # a rotation: its inverse is its transpose
 
 
 def _observatory_location(location_code):
@@ -138,10 +138,10 @@ def compute_sky_observables(r_ast_ecl, v_ast_ecl, r_obs_ecl, v_obs_ecl, position
         raise ValueError("Rates are singular at the celestial pole")
 
     # Convert the unit direction to ICRS right ascension and declination.
-    ra_deg = np.degrees(np.mod(np.arctan2(ry, rx), 2.0 * np.pi))
-    dec_deg = np.degrees(np.arctan2(rz, r_xy))
     ra_rad = np.arctan2(ry, rx)
     dec_rad = np.arctan2(rz, r_xy)
+    ra_deg = np.degrees(np.mod(ra_rad, 2.0 * np.pi))
+    dec_deg = np.degrees(dec_rad)
     # East and north are orthogonal unit vectors in the tangent plane.
     east = np.array([-np.sin(ra_rad), np.cos(ra_rad), 0.0])
     north = np.array(
@@ -151,7 +151,7 @@ def compute_sky_observables(r_ast_ecl, v_ast_ecl, r_obs_ecl, v_obs_ecl, position
             np.cos(dec_rad),
         ]
     )
-    # The RA component is d(RA)*cos(DEC), matching provider/output convention.
+    # The RA component is d(RA)*cos(DEC), the convention of the output tables.
     ra_cosdec_rate = (
         np.dot(east, direction_rate_icrs) * RAD2ARCSEC / YR_TO_HOUR
     )

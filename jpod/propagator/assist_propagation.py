@@ -42,6 +42,7 @@ from astropy.time import Time
 from pebble import ProcessExpired, ProcessPool
 
 from .. import __version__
+from ..catalog.build import STATE_COLUMNS
 from ..config import (
     ASSIST_FORCES,
     ASSIST_GR_EIH_SOURCES,
@@ -69,7 +70,6 @@ from .image_index import find_fits_files, index_images, load_image_index
 from .magnitude import hg_apparent_magnitude, photometric_geometry
 
 C_AU_PER_DAY = C_AU_PER_YR / DAYS_PER_YEAR
-STATE_COLUMNS = ("x", "y", "z", "vx", "vy", "vz")
 LOCAL_ORBIT_SOURCE = "NEOCC orbit + ASSIST"
 _ROT6_ECL2ICRS = np.kron(np.eye(2), R_ECL2ICRS)  # block-diag(R, R) for (r, v)
 

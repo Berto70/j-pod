@@ -1,7 +1,7 @@
 """Read NEOCC OEF2.0 Keplerian files (.ke1) and convert them to Cartesian states.
 
 File conventions (verified against the OrbFit source, `orbit_elements.f90`,
-which the NEOCC/Aegis files follow; see docs/neocc_format.md):
+which the NEOCC/Aegis files follow; see Section 2 of docs/pipeline_guide.md):
 
 * ``refsys = ECLM J2000``: mean ecliptic and equinox of J2000.
 * ``KEP``: heliocentric osculating a [au], e, i, Omega, omega, M [deg].
@@ -30,8 +30,9 @@ MU_SUN_AU3_D2 = GAUSS_K**2
 
 # OrbFit writes the Yarkovsky A2 in NGR in units of 1e-10 au/d^2
 # (`secacc = 1.d-10/rr**yark_exp * trans/trans_size` in yark_pert.f90).
-# Checked on NEOCC's 101955_Bennu.ke1 (2026-12): NGR A2 = -4.604765e-04 gives
-# -4.605e-14 au/d^2, the published Bennu value (validation/check_neocc_ngr.py).
+# Checked with validation/check_neocc_ngr.py (2026-12): 101955_Bennu.ke1,
+# NGR A2 = -4.604765e-04 -> -4.605e-14 au/d^2, and 99942_Apophis.ke1,
+# NGR A2 = -2.900129e-04 -> -2.900e-14 au/d^2 (JPL solution 220: -2.901e-14).
 OEF_A2_UNIT_AU_D2 = 1.0e-10
 
 _ANGLE_SLOTS = (2, 3, 4, 5)  # elements written in degrees
