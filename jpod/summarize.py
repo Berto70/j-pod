@@ -13,7 +13,7 @@ Reads every <image>_results.csv in --tables and writes to --out:
 * per_image.csv   per image: number of overlapping NEAs, expected detections
 
 and prints the totals and the objects that contribute most. --exclude takes a
-file with one image name per line (with or without .fz); those images are left
+file with one image name per line (with or without .fz/.fits); those images are left
 out of the totals and the comparison (e.g. images without a header MAGLIM).
 --compare gives the totals of a second run over the same images, and the
 objects whose expected detections differ most.
@@ -79,7 +79,7 @@ def read_exclude(path):
     if path is None:
         return set()
     names = [line.strip() for line in Path(path).read_text().splitlines() if line.strip()]
-    return {name[:-3] if name.endswith(".fz") else name for name in names}
+    return {name.removesuffix(".fz").removesuffix(".fits") for name in names}
 
 
 def report(label, pairs, objects, n_files, n_excluded):
@@ -122,14 +122,16 @@ def main(argv=None):
         only_second = set(other["image"]) - set(pairs["image"])
         print(f"images with overlapping NEAs only in the first run: {len(only_first)}, "
               f"only in the second: {len(only_second)}")
+        only_first_objects = objects.index.difference(other_objects.index)
+        only_second_objects = other_objects.index.difference(objects.index)
         diff = (objects["expected_detections"].rename("first").to_frame()
                 .join(other_objects["expected_detections"].rename("second"), how="outer")
-                .fillna(0.0))
+                .fillna(0.0))  # an object absent from a run has no expected detections there
         diff["difference"] = diff["first"] - diff["second"]
         diff = diff.reindex(diff["difference"].abs().sort_values(ascending=False).index)
         diff.to_csv(args.out / "comparison_per_object.csv")
-        print(f"NEAs only in the first run: {int((diff['second'] == 0).sum())}, "
-              f"only in the second: {int((diff['first'] == 0).sum())}")
+        print(f"NEAs only in the first run: {len(only_first_objects)}, "
+              f"only in the second: {len(only_second_objects)}")
         print("\nNEAs with the largest difference in expected detections:")
         print(diff.head(10).to_string(float_format=lambda v: f"{v:.3g}"))
     print(f"\nWrote all_pairs.csv, per_object.csv, per_image.csv"
