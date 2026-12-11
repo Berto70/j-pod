@@ -102,7 +102,7 @@ def pipeline(
     # 2.3 Keep image-overlapping objects (start/end position or 3-sigma ellipse).
     #    Needs only the WCS, so it runs before the costly image measurement:
     #    an image with no overlapping NEA is not measured (it writes no table).
-    add_ellipse_image_angle(table, info.wcs)
+    add_ellipse_image_angle(table, info)
     table = filter_in_image(table, info)
     print(f"\n{len(table)} objects overlap the image.")
     if len(table) == 0:

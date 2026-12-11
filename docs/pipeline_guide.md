@@ -554,7 +554,13 @@ returns without measuring it or writing a table. This step runs right after
 `add_ellipse_image_angle` converts the propagated ellipse orientation to the
 image's pixel-coordinate orientation. `filter_in_image` projects the object's
 start and end positions through the FITS WCS and keeps candidates whose
-position or 3σ uncertainty ellipse overlaps the image. A degenerate ellipse
+position or 3σ uncertainty ellipse overlaps the image. Positions more than
+`FAR_FIELD_RADII` (1.5) image radii from the image centre are projected with
+the WCS without its non-linear distortion terms (TPV keeps its linear terms):
+the distortion polynomial is fitted over the image only, and astropy cannot
+invert a T80Cam TPV solution beyond ~4° (NaN), where objects with large
+ellipses can still overlap the image (`validation/check_far_field.py`).
+A degenerate ellipse
 with a zero minor axis (a needle, for very elongated covariances) has no area
 and is never taken to contain the image; it can still overlap it through its
 centre or its outline. If no candidate overlaps, `pipeline()` returns without

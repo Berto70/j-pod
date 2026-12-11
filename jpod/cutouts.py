@@ -549,7 +549,7 @@ def read_pairs(selected, files):
                             night=night_of(info.start_obs, _observatory_longitude(info.observatory_code)),
                             header=info.header)
         table = _geometry_table(rows)
-        add_ellipse_image_angle(table, info.wcs)
+        add_ellipse_image_angle(table, info)
         table = filter_in_image(table, info)
         if len(table) != len(rows):
             raise ValueError(f"{path.name}: {len(rows) - len(table)} result-table rows no longer "

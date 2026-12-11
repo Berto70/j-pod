@@ -244,23 +244,97 @@ def image_orientation(w: WCS, coords):
     return angle_north, angle_east, parity
 
 
-def add_ellipse_image_angle(table, w: WCS):
+# The distortion terms of a WCS (TPV, SIP) are fitted over the image only, and
+# astropy cannot invert them far from it: for a T80Cam TPV solution
+# world_to_pixel departs from the plain projection by ~140 px at 1.5 deg and ~340 px
+# at 2 deg from the centre (the polynomial is extrapolated there), and returns NaN
+# beyond ~4 deg. An object with a large 3-sigma ellipse can be that far away and
+# still overlap the image, so sky positions farther than FAR_FIELD_RADII image
+# radii (centre to corner) from the centre are projected with the WCS without
+# its non-linear distortion terms (undistorted_wcs).
+FAR_FIELD_RADII = 1.5
+
+
+def undistorted_wcs(info: ImageInfo) -> WCS:
+    """The image's celestial WCS without its non-linear distortion terms.
+
+    For TAN (with or without SIP) and TPV headers it is a plain TAN WCS with the
+    same reference point. TPV keeps its constant and linear terms (PVi_0, PVi_1,
+    PVi_2; PV1_1 is ~1.002 for T80Cam), folded into CD and CRPIX. Astropy
+    translates TPV to TAN with a hidden polynomial, so the WCS is rebuilt rather
+    than copied. Any other projection is returned as it is.
+    """
+    w = info.wcs.celestial
+    header = info.header if info.header is not None else w.to_header()
+    ctype = [str(header.get(f"CTYPE{i}", c)) for i, c in zip((1, 2), w.wcs.ctype)]
+    projections = {c[5:8] for c in ctype}
+    if not projections <= {"TAN", "TPV"}:
+        return w
+    cd = w.pixel_scale_matrix
+    crpix = np.array(w.wcs.crpix, dtype=float)
+    if projections == {"TPV"}:
+        def pv(i, m, default=0.0):
+            return float(header.get(f"PV{i}_{m}", default))
+        # TPV: xi' = PV1_0 + PV1_1 xi + PV1_2 eta + ..., eta' = PV2_0 + PV2_1 eta + PV2_2 xi + ...
+        linear = np.array([[pv(1, 1, 1.0), pv(1, 2)], [pv(2, 2), pv(2, 1, 1.0)]])
+        offset = np.array([pv(1, 0), pv(2, 0)])
+        cd = linear @ cd
+        crpix = crpix - np.linalg.solve(cd, offset)
+    lin = WCS(naxis=2)
+    lin.wcs.ctype = [c[:5] + "TAN" for c in ctype]
+    lin.wcs.crval = w.wcs.crval
+    lin.wcs.crpix = crpix
+    lin.wcs.cd = cd
+    lin.wcs.radesys = w.wcs.radesys
+    if np.isfinite(w.wcs.equinox):
+        lin.wcs.equinox = w.wcs.equinox
+    lin.wcs.set()
+    return lin
+
+
+def far_from_image(info: ImageInfo, coords) -> np.ndarray:
+    """True where a sky position is farther than FAR_FIELD_RADII image radii
+    from the image centre (projected with undistorted_wcs)."""
+    radius = info.corners.separation(info.center).max()
+    return np.atleast_1d(coords.separation(info.center) > FAR_FIELD_RADII * radius)
+
+
+def add_ellipse_image_angle(table, info: ImageInfo):
     """Add 'ellipse_angle': orientation of the uncertainty ellipse's major
-    axis in the image (deg, CCW from +x, 0 = right, 90 = up), in [0, 180)."""
+    axis in the image (deg, CCW from +x, 0 = right, 90 = up), in [0, 180).
+    Far from the image (far_from_image) it is measured with the undistorted WCS."""
     angles = np.full(len(table), np.nan)
 
     pa = u.Quantity(table["LOV_PA"]).to(u.deg)
-    ok = np.isfinite(pa.value)
-    if ok.any():
+    ok = np.flatnonzero(np.isfinite(pa.value))
+    if ok.size:
         coords = SkyCoord(
             u.Quantity(table["RA"]).to(u.deg)[ok],
             u.Quantity(table["DEC"]).to(u.deg)[ok],
             frame="icrs",
         )
-        # An ellipse is symmetric under a 180 deg rotation.
-        angles[ok] = sky_direction_angle(w, coords, pa[ok]) % 180.0
+        far = far_from_image(info, coords)
+        # Both ends of the 10" step use the WCS chosen for the object's position.
+        for rows, w in ((~far, info.wcs), (far, None)):
+            if rows.any():
+                w = w if w is not None else undistorted_wcs(info)
+                # An ellipse is symmetric under a 180 deg rotation.
+                angles[ok[rows]] = sky_direction_angle(w, coords[rows], pa[ok][rows]) % 180.0
 
     table["ellipse_angle"] = angles * u.deg
+
+
+def sky_to_pixel(info: ImageInfo, coords):
+    """Pixel positions of sky positions (arrays); those far from the image
+    (far_from_image) through the undistorted WCS."""
+    x = np.full(len(coords), np.nan)
+    y = np.full(len(coords), np.nan)
+    far = far_from_image(info, coords)
+    for rows, w in ((~far, info.wcs), (far, None)):
+        if rows.any():
+            w = w if w is not None else undistorted_wcs(info)
+            x[rows], y[rows] = w.world_to_pixel(coords[rows])
+    return x, y
 
 
 def ellipse_overlaps_image(x, y, a, b, angle_deg, nx, ny, n_samples=720)-> bool:
@@ -301,12 +375,13 @@ def filter_in_image(table, info: ImageInfo):
     """Keep objects whose 3-sigma ellipse, at the start or at the end of the
     exposure, overlaps the image. Adds the columns 'x_pix', 'y_pix' (pixel
     position at the start of the exposure) and 'x_pix_end', 'y_pix_end'.
+    Positions far from the image use the undistorted WCS (sky_to_pixel).
     """
     nx, ny, scale = info.nx, info.ny, info.pixel_scale
     def to_pixel(ra_name, dec_name):
         coords = SkyCoord(u.Quantity(table[ra_name]).to(u.deg),
                           u.Quantity(table[dec_name]).to(u.deg), frame = "icrs")
-        return info.wcs.world_to_pixel(coords)
+        return sky_to_pixel(info, coords)
     
     x, y = to_pixel("RA", "DEC")
     x_end, y_end = to_pixel("RA_end", "DEC_end")
