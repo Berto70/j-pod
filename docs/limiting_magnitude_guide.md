@@ -10,7 +10,7 @@ toc-title: "Contents"
 # How to use this guide {.unnumbered}
 
 This guide explains how an astronomical image can be assigned a limiting
-magnitude, how J-POD (version 0.6.0) obtains one, and what must be verified
+magnitude, how J-POD (version 0.7.0) obtains one, and what must be verified
 before that value can be considered robust across many images.
 It is intended as a reference: terms are introduced before they are used, and
 the current implementation is distinguished from future work.
@@ -855,6 +855,6 @@ These sources provide additional detail and define relevant data standards:
    `jpod/detection.py` for the \(r - V\) offset; presumably
    arXiv:2408.07474 (DePhOCUS), to be confirmed.
 
-The code behavior described here was checked against J-POD version 0.5.0
+The code behavior described here was checked against J-POD version 0.7.0
 (branch `dev_gb_nea`, commit `db5d200`) on 6 December 2026. External catalog products and documentation can change;
 check their current release notes before relying on catalog details.
