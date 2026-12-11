@@ -146,6 +146,34 @@ def test_display_orientation(rotation_deg, east_right):
         assert abs(residual) < 1.0
 
 
+@pytest.mark.parametrize("flip_x", [False, True])
+@pytest.mark.parametrize("n_rot", [0, 1, 2, 3])
+def test_display_wcs(flip_x, n_rot):
+    """The RA/Dec axes of the plot PNG: the display WCS gives each display pixel
+    the sky position the cutout's TPV WCS gives the same pixel value."""
+    wcs = WCS(small_header())
+    shape = (201, 301)                                    # odd, not square
+    data = np.arange(shape[0] * shape[1], dtype=float).reshape(shape)
+    shown = np.flipud(cutouts.to_display(data, flip_x, n_rot))   # row 0 at the bottom
+    out = cutouts.display_wcs(wcs, shape, flip_x, n_rot)
+    assert out.pixel_shape == (shown.shape[1], shown.shape[0])
+    rng = np.random.default_rng(1)
+    x, y = rng.integers(0, shape[1], 50), rng.integers(0, shape[0], 50)
+    col, row = cutouts._display_y_up(x, y, shape, flip_x, n_rot)
+    col, row = np.rint(col).astype(int), np.rint(row).astype(int)
+    assert (shown[row, col] == data[y, x]).all()
+    sep = wcs.pixel_to_world(x, y).separation(out.pixel_to_world(col, row)).to_value(u.arcsec)
+    assert sep.max() < 1e-6
+
+
+def test_plot_png_axes_are_ra_dec(tmp_path):
+    grey = np.zeros((50, 60), np.uint8)
+    alpha = np.full((50, 60), 255, np.uint8)
+    w = cutouts.display_wcs(WCS(small_header()), (50, 60), True, 0)
+    cutouts.write_plot_png(tmp_path / "p.png", grey, alpha, w, "title")
+    assert (tmp_path / "p.png").is_file()
+
+
 def test_ellipse_half_extents_match_outline():
     for a, b, angle in ((10.0, 2.0, 0.0), (10.0, 2.0, 33.0), (5.0, 0.0, 120.0), (3.0, 3.0, 77.0)):
         hx, hy = cutouts.ellipse_half_extents(a, b, angle)
@@ -356,7 +384,7 @@ def test_index_and_run_info(run):
     assert len(index) == 10  # CENTRE, EDGE, MOVER, LONG, SPLIT x 2, REVISIT x 2, SLIVER x 2 (HUGE skipped)
     mosaics = pd.read_csv(out / "mosaics_index.csv")
     for table in (index, mosaics):
-        for column in ("fits", "png", "annotated_png"):
+        for column in ("fits", "png", "annotated_png", "plot_png"):
             assert all((out / p).is_file() for p in table[column])
 
 
@@ -422,17 +450,18 @@ def test_mosaic_of_two_images(run):
 def test_type_selection(run, tmp_path):
     """--type: only the files asked for are written; the index says which."""
     index, mosaics, _ = cutouts.run(run["tables"], run["images"], tmp_path / "png_only", 0.0,
-                                    ["CENTRE", "SPLIT"], True, True, type=["png"])
+                                    ["CENTRE", "SPLIT"], True, True, types=["png"])
     files = sorted(p.name for p in (tmp_path / "png_only").rglob("*") if p.is_file())
-    assert not [f for f in files if f.endswith(".fits") or f.endswith("_annotated.png")]
-    assert (index["fits"].fillna("") == "").all() and (index["annotated_png"].fillna("") == "").all()
+    assert not [f for f in files if f.endswith((".fits", "_annotated.png", "_plot.png"))]
+    for column in ("fits", "annotated_png", "plot_png"):
+        assert (index[column].fillna("") == "").all()
     assert len(mosaics) == 1 and all((tmp_path / "png_only" / p).is_file() for p in index["png"])
     index, _, _ = cutouts.run(run["tables"], run["images"], tmp_path / "fits_only", 0.0,
-                              ["CENTRE"], False, False, outputs=["fits"])
+                              ["CENTRE"], False, False, types=["fits"])
     assert np.isnan(index["black_level"]).all() and (tmp_path / "fits_only" / index["fits"].iloc[0]).is_file()
     with pytest.raises(ValueError):
         cutouts.run(run["tables"], run["images"], tmp_path / "bad", 0.0, ["CENTRE"], False, False,
-                    outputs=["jpg"])
+                    types=["jpg"])
 
 
 def test_annotated_png_without_overlays(tmp_path):

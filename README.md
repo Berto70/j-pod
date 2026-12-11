@@ -192,7 +192,8 @@ j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts \
 j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_p01 --pmin 0.1
 j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_sel \
   --names 2020UL3 2001QY177 --draw-ellipse
-#    only some output types: any of png, annotated, fits (default: all three)
+#    only some output types: any of png, annotated, plot (RA/Dec axes, no overlays), fits
+#    (default: all four)
 j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_png \
   --draw-ellipse --draw-nominal --type annotated
 ```

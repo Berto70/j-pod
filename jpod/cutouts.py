@@ -32,7 +32,7 @@ and render it for inspection. The method follows the Rubin EDP2 cutouts
   the image after iterative +-5 sigma rejection (up to 5 iterations), mapped
   linearly to 8-bit grey; exact vertical row reversal; NaN transparent.
 
-types, in --out (--type chooses any of png, annotated, fits; default all):
+types, in --out (--type chooses any of png, annotated, plot, fits; default all):
 
 * <Name>/<image>.fits             cutout in the image's native orientation, with
                                   its WCS and provenance cards (NaN off the image)
@@ -40,7 +40,9 @@ types, in --out (--type chooses any of png, annotated, fits; default all):
 * <Name>/<image>_annotated.png    the same pixels with a compass and, with
                                   --draw-ellipse / --draw-nominal, the 3-sigma
                                   ellipses and the ephemeris positions
-* <Name>/mosaic_<night>_<n>.fits/.png/_annotated.png
+* <Name>/<image>_plot.png         the same pixels on RA/Dec axes (decimal degrees),
+                                  same title, nothing drawn over the image
+* <Name>/mosaic_<night>_<n>.fits/.png/_annotated.png/_plot.png
                                   mosaics; the FITS has a SOURCE extension giving
                                   the source image of each pixel
 * cutouts_index.csv, mosaics_index.csv   one row per cutout / mosaic
@@ -367,10 +369,7 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
     """
     height, width = grey.shape
     rgba = np.dstack([grey, grey, grey, alpha])
-    long_side = 8.0   # [in], the longer side of the image area
-    image_w, image_h = ((long_side, long_side * height / width) if width >= height
-                        else (long_side * width / height, long_side))
-    fig, ax = plt.subplots(figsize=(image_w + 0.9, max(image_h, 1.6) + 1.2))
+    fig, ax = plt.subplots(figsize=_figure_size(height, width))
     fig.patch.set_facecolor("white")
     ax.set_facecolor("white")
     ax.imshow(rgba, origin="upper", interpolation="nearest")
@@ -415,6 +414,89 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
     plt.close(fig)
 
 
+def _figure_size(height, width, long_side=8.0):
+    """Figure size [in] whose image area has its longer side `long_side` inches,
+    with room for the axis labels and the title."""
+    image_w, image_h = ((long_side, long_side * height / width) if width >= height
+                        else (long_side * width / height, long_side))
+    return image_w + 0.9, max(image_h, 1.6) + 1.2
+
+
+def display_wcs(wcs, shape, flip_x, n_rot):
+    """WCS of the display image (the array of to_display before its final row
+    reversal: row 0 at the bottom, y up), for RA/Dec axes.
+
+    The display operations are a linear map of pixel coordinates, p' = M p + t.
+    They act before the linear (CD/PC) step of the WCS, so CD' = CD M^-1 and
+    CRPIX' = M CRPIX + t keep the WCS exact, TPV distortion included (TPV acts
+    on intermediate world coordinates). SIP acts on pixel offsets and is refused.
+    The result is checked against the input WCS at the corners and the centre.
+    """
+    if wcs.sip is not None or wcs.cpdis1 is not None or wcs.det2im1 is not None:
+        raise ValueError("display_wcs: pixel-plane distortions (SIP/lookup tables) are not supported")
+    height, width = shape
+    to_disp = lambda x, y: _display_y_up(x, y, shape, flip_x, n_rot)
+    probe_x = np.array([0.0, width - 1.0, 0.0, width - 1.0, (width - 1) / 2])
+    probe_y = np.array([0.0, 0.0, height - 1.0, height - 1.0, (height - 1) / 2])
+    dx, dy = to_disp(probe_x, probe_y)
+    t = np.array(to_disp(0.0, 0.0), dtype=float)
+    m = np.column_stack([np.array(to_disp(1.0, 0.0)) - t, np.array(to_disp(0.0, 1.0)) - t])
+    assert np.allclose(m @ np.vstack([probe_x, probe_y]) + t[:, None], np.vstack([dx, dy]))
+    m_inv = np.linalg.inv(m)
+
+    out = wcs.deepcopy()
+    if out.wcs.has_cd():
+        out.wcs.cd = out.wcs.cd @ m_inv
+    else:
+        out.wcs.pc = out.wcs.get_pc() @ m_inv
+    out.wcs.crpix = m @ (np.asarray(wcs.wcs.crpix) - 1.0) + t + 1.0   # FITS CRPIX is 1-based
+    n_cols = width if n_rot % 2 == 0 else height
+    n_rows = height if n_rot % 2 == 0 else width
+    out.pixel_shape = (n_cols, n_rows)
+    out.wcs.set()
+
+    before = wcs.pixel_to_world(probe_x, probe_y)
+    after = out.pixel_to_world(dx, dy)
+    scale = np.mean(proj_plane_pixel_scales(wcs.celestial)) * 3600.0   # [arcsec/px]
+    worst = np.max(before.separation(after).to_value(u.arcsec)) / scale
+    if worst > 1e-6:
+        raise AssertionError(f"display_wcs differs from the cutout WCS by {worst:.3g} px")
+    return out
+
+
+def _display_y_up(x, y, shape, flip_x, n_rot):
+    """Cutout pixel (x, y; y up) -> display (column, y up; row 0 at the bottom)."""
+    col, row = points_to_display(x, y, shape, flip_x, n_rot)
+    n_rows = shape[0] if n_rot % 2 == 0 else shape[1]
+    return col, n_rows - 1 - row
+
+
+def write_plot_png(path, grey, alpha, wcs_display, title):
+    """The PNG's pixels on RA/Dec axes (decimal degrees, from the WCS), with the
+    title of the annotated PNG and nothing drawn over the image. `grey`/`alpha`
+    are display arrays (row 0 at the top); `wcs_display` is from display_wcs."""
+    height, width = grey.shape
+    assert wcs_display.pixel_shape == (width, height), (wcs_display.pixel_shape, grey.shape)
+    rgba = np.dstack([grey, grey, grey, alpha])
+    fig = plt.figure(figsize=_figure_size(height, width))
+    fig.patch.set_facecolor("white")
+    ax = fig.add_subplot(projection=wcs_display)
+    ax.set_facecolor("white")
+    ax.imshow(np.flipud(rgba), origin="lower", interpolation="nearest")
+    ax.set_xlim(-0.5, width - 0.5)
+    ax.set_ylim(-0.5, height - 0.5)
+    ra, dec = ax.coords[0], ax.coords[1]
+    ra.set_format_unit(u.deg, decimal=True)
+    dec.set_format_unit(u.deg, decimal=True)
+    ra.set_major_formatter("d.ddd")
+    dec.set_major_formatter("d.ddd")
+    ra.set_axislabel("RA (ICRS) [deg]")
+    dec.set_axislabel("Dec (ICRS) [deg]")
+    ax.set_title(title, fontsize=8)
+    fig.savefig(path, dpi=300, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+
+
 def _compass_box(ax, compass, flip_x, n_rot, size_pt=64.0, arrow_pt=24.0):
     """North and East arrows of fixed length in points (not in image pixels, so
     they are never stretched), in a box at the lower right, outside the image."""
@@ -434,12 +516,13 @@ def _compass_box(ax, compass, flip_x, n_rot, size_pt=64.0, arrow_pt=24.0):
                              bbox_to_anchor=(1.01, 0.0), bbox_transform=ax.transAxes, borderpad=0.0)
 
 
-def render(base, data, wcs, overlays, title, png_text, types):
+def render(base, data, wcs, overlays, title, png_text, types, annotated_note=""):
     """Orientation, Sect. 2.4 stretch, and the PNGs in `types` ("png":
-    <base>.png, "annotated": <base>_annotated.png) of a cutout or mosaic (data
-    in FITS order, with its WCS). Raises UnusableCutout when no stretch can show
-    it. Without either PNG no stretch is computed (its columns are NaN). Returns
-    the rendering record for the index."""
+    <base>.png, "annotated": <base>_annotated.png, "plot": <base>_plot.png) of
+    a cutout or mosaic (data in FITS order, with its WCS). Raises UnusableCutout
+    when no stretch can show it. `annotated_note` is added to the title of the
+    annotated PNG only (it describes its overlays). Without any PNG no stretch
+    is computed (its columns are NaN). Returns the rendering record for the index."""
     height, width = data.shape
     xc, yc = (width - 1) / 2, (height - 1) / 2
     flip_x, n_rot, residual = display_orientation(wcs, xc, yc)
@@ -447,9 +530,9 @@ def render(base, data, wcs, overlays, title, png_text, types):
         "covered_fraction": float(np.isfinite(data).mean()),
         "mirror_x": flip_x, "n_rot90": n_rot, "north_residual [deg]": residual,
         "black_level": np.nan, "white_level": np.nan, "stretch_sample": "", "n_stretch_pixels": 0,
-        "png": None, "annotated_png": None,
+        "png": None, "annotated_png": None, "plot_png": None,
     }
-    if not {"png", "annotated"} & types:
+    if not {"png", "annotated", "plot"} & types:
         return record
     display = to_display(data, flip_x, n_rot)
     vmin, vmax, n_sampled, sample = stretch_limits(
@@ -463,13 +546,17 @@ def render(base, data, wcs, overlays, title, png_text, types):
         write_png(record["png"], grey, alpha, {**png_text, "Black level": vmin, "White level": vmax,
                                                "Mirror x": flip_x, "rot90 turns": n_rot,
                                                "Software": f"j-pod {__version__}"})
+    title = f"{title}\nlinear stretch [{vmin:.4g}, {vmax:.4g}]   North {residual:+.2f}° from up"
     if "annotated" in types:
         record["annotated_png"] = base.with_name(base.name + "_annotated.png")
         compass = {"N": _unit_pixel_vector(wcs, xc, yc, 0.0), "E": _unit_pixel_vector(wcs, xc, yc, 90.0)}
         pixel_scale = float(np.mean(proj_plane_pixel_scales(wcs.celestial)) * 3600.0)
-        title = f"{title}\nlinear stretch [{vmin:.4g}, {vmax:.4g}]   North {residual:+.2f}° from up"
+        note = f"   {annotated_note}" if annotated_note else ""
         write_annotated_png(record["annotated_png"], grey, alpha, overlays, flip_x, n_rot, compass,
-                            title, pixel_scale)
+                            title + note, pixel_scale)
+    if "plot" in types:
+        record["plot_png"] = base.with_name(base.name + "_plot.png")
+        write_plot_png(record["plot_png"], grey, alpha, display_wcs(wcs, data.shape, flip_x, n_rot), title)
     return record
 
 
@@ -477,7 +564,8 @@ def _output_paths(record, fits_path, out_dir):
     """Index columns of the files written ('' for those not asked for)."""
     as_text = lambda path: str(path.relative_to(out_dir)) if path is not None else ""
     return {"fits": as_text(fits_path), "png": as_text(record["png"]),
-            "annotated_png": as_text(record["annotated_png"])}
+            "annotated_png": as_text(record["annotated_png"]),
+            "plot_png": as_text(record["plot_png"])}
 
 
 def _unit_pixel_vector(wcs, x, y, position_angle_deg, step=10 * u.arcsec):
@@ -713,7 +801,7 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types):
         "start_utc": image.start.utc.isot, "end_utc": image.end.utc.isot, "V [mag]": pair.v,
         "x_start [px]": pair.x0, "y_start [px]": pair.y0, "x_end [px]": pair.x1, "y_end [px]": pair.y1,
         "x_origin [px]": ix0, "y_origin [px]": iy0, "width [px]": width, "height [px]": height,
-        **{k: v for k, v in rendering.items() if k not in ("png", "annotated_png")},
+        **{k: v for k, v in rendering.items() if k not in ("png", "annotated_png", "plot_png")},
         **_output_paths(rendering, fits_path, out_dir),
     }, None
 
@@ -912,8 +1000,9 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types):
             overlays.append({"kind": "footprint", "x": fx, "y": fy, "colour": colours[0],
                              "label": f"{j + 1}: {p.image.name}"})
         title = (f"{name}   night {night}   mosaic {n_layer} of {len(layers)}: {len(members)} images, "
-                 f"resampled (bilinear)\nsum of P_pos = {sum(p.p_pos for p in members):.3g}   "
-                 f"{ELLIPSE_NSIGMA:g}σ ellipses drawn at each image's own epoch")
+                 f"resampled (bilinear)\nsum of P_pos = {sum(p.p_pos for p in members):.3g}")
+        # Only the annotated PNG has overlays, and only with --draw-ellipse.
+        note = f"{ELLIPSE_NSIGMA:g}σ ellipses drawn at each image's own epoch" if draw_ellipse else ""
         record = {**base, "mosaic": n_layer, "images": ";".join(p.image.name for p in members),
                   "start_utc": ";".join(p.image.start.utc.isot for p in members),
                   "P_pos": ";".join(f"{p.p_pos:.6g}" for p in members),
@@ -923,7 +1012,8 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types):
                   "width [px]": shape[1], "height [px]": shape[0]}
         try:
             rendering = render(stem, mosaic, grid_wcs, overlays, title, {
-                "Object": name, "Night": night, "Source images": record["images"]}, types)
+                "Object": name, "Night": night, "Source images": record["images"]}, types,
+                annotated_note=note)
         except UnusableCutout as error:
             skipped_rows.append({**record, "reason": str(error)})
             continue
@@ -949,7 +1039,7 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types):
             write_fits(fits_path, mosaic, grid_wcs, cards, extra_hdus=(source_hdu,))
         index_rows.append({
             **record,
-            **{k: v for k, v in rendering.items() if k not in ("png", "annotated_png")},
+            **{k: v for k, v in rendering.items() if k not in ("png", "annotated_png", "plot_png")},
             **_output_paths(rendering, fits_path, out_dir),
         })
     return index_rows, skipped_rows
@@ -962,7 +1052,7 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types):
 # cutouts, then the other images of a mosaic. Warm for ellipses, cool for positions.
 OVERLAY_COLOURS = (("darkorange", "limegreen"), ("magenta", "cyan"),
                    ("gold", "mediumpurple"), ("red", "dodgerblue"), ("saddlebrown", "teal"))
-TYPES = ("png", "annotated", "fits")
+TYPES = ("png", "annotated", "plot", "fits")
 
 
 def settings():
@@ -1096,7 +1186,8 @@ def main(argv=None):
                         + "exposure, and the motion, on the annotated PNGs")
     parser.add_argument("--type", nargs="+", choices=TYPES, default=list(TYPES),
                         help="File type to write for each cutout and mosaic: any of png (1:1 PNG),\n"
-                        + "annotated (annotated PNG), fits (FITS cutout). Default: all three")
+                        + "annotated (annotated PNG), plot (PNG on RA/Dec axes, no overlays),\n"
+                        + "fits (FITS cutout). Default: all four")
     args = parser.parse_args(argv)
     if not 0.0 <= args.pmin <= 1.0:
         parser.error("--pmin must be in [0, 1]")

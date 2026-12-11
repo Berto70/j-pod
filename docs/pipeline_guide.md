@@ -743,13 +743,20 @@ upper right, the legend. `--draw-ellipse` adds the 3σ ellipses at the start
 (solid) and end (dashed) of the exposure; `--draw-nominal` marks the ephemeris
 positions at start and end with ticks that leave the position itself clear, and
 the predicted motion as an arrow beside the trail. Ellipse and ephemeris have
-different colours: red and blue (`dodgerblue`) on single cutouts; on mosaics
-each image has its own pair (`OVERLAY_COLOURS`: red/blue, orange/green,
-magenta/cyan, gold/purple, brown/teal), with its footprint in the ellipse colour.
+different colours: orange and green (`darkorange`, `limegreen`) on single
+cutouts; on mosaics each image has its own pair (`OVERLAY_COLOURS`:
+orange/green, magenta/cyan, gold/purple, red/blue, brown/teal), with its
+footprint in the ellipse colour.
 
-**Outputs** (in `--out`): `<Name>/<image>.fits`, `.png`, `_annotated.png`;
-`<Name>/mosaic_<night>_<n>.fits`, `.png`, `_annotated.png`. `--type` picks
-any combination of `png`, `annotated` and `fits` (default: all three); the
+**Plot PNG** (`_plot.png`). The same pixels and title on RA/Dec axes (ICRS,
+decimal degrees), with no ellipse, ephemeris marks, legend or compass. The
+axes come from the cutout's WCS carried through the display mirror/turns
+(`display_wcs`: CD and CRPIX transformed, TPV kept; checked to 1e-6 px), so
+the tick labels are exact even with the ~0.5° residual rotation.
+
+**Outputs** (in `--out`): `<Name>/<image>.fits`, `.png`, `_annotated.png`, `_plot.png`;
+`<Name>/mosaic_<night>_<n>.fits`, `.png`, `_annotated.png`, `_plot.png`. `--type` picks
+any combination of `png`, `annotated`, `plot` and `fits` (default: all four); the
 index columns of files not written are empty. Always written:
 `cutouts_index.csv` and `mosaics_index.csv` (one row per cutout or mosaic: box,
 covered fraction, orientation, stretch levels, P_pos, file paths);
