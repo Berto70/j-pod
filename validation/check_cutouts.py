@@ -419,6 +419,22 @@ def test_mosaic_of_two_images(run):
     assert png.shape[:2] == data.shape and ((png[..., 1] == 0) == np.isnan(data[::-1])).all()
 
 
+def test_type_selection(run, tmp_path):
+    """--type: only the files asked for are written; the index says which."""
+    index, mosaics, _ = cutouts.run(run["tables"], run["images"], tmp_path / "png_only", 0.0,
+                                    ["CENTRE", "SPLIT"], True, True, type=["png"])
+    files = sorted(p.name for p in (tmp_path / "png_only").rglob("*") if p.is_file())
+    assert not [f for f in files if f.endswith(".fits") or f.endswith("_annotated.png")]
+    assert (index["fits"].fillna("") == "").all() and (index["annotated_png"].fillna("") == "").all()
+    assert len(mosaics) == 1 and all((tmp_path / "png_only" / p).is_file() for p in index["png"])
+    index, _, _ = cutouts.run(run["tables"], run["images"], tmp_path / "fits_only", 0.0,
+                              ["CENTRE"], False, False, outputs=["fits"])
+    assert np.isnan(index["black_level"]).all() and (tmp_path / "fits_only" / index["fits"].iloc[0]).is_file()
+    with pytest.raises(ValueError):
+        cutouts.run(run["tables"], run["images"], tmp_path / "bad", 0.0, ["CENTRE"], False, False,
+                    outputs=["jpg"])
+
+
 def test_annotated_png_without_overlays(tmp_path):
     grey = np.zeros((50, 60), np.uint8)
     alpha = np.full((50, 60), 255, np.uint8)

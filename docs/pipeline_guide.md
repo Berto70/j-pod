@@ -736,14 +736,21 @@ pixels are transparent (alpha 0). When the central box holds fewer than
 `PNG_STRETCH_MIN_SAMPLES` finite pixels (a cutout mostly off the image), all
 finite pixels are sampled (`stretch_sample = all` in the index).
 
-**Annotated PNG.** The same pixels with a compass and, outside the image, the legend. `--draw-ellipse` adds the 3σ
-ellipses at the start (solid) and end (dashed) of the exposure; on mosaics,
-each image's ellipses at its own epoch, in its own colour, with its footprint.
-`--draw-nominal` marks the ephemeris positions at start and end with ticks that
-leave the position itself clear, and the predicted motion beside the trail.
+**Annotated PNG.** The same pixels on a white figure, with a fixed-size N/E
+compass (black, outside the image at lower right, drawn in points so its arms
+keep their length whatever the cutout's aspect ratio) and, outside the image at
+upper right, the legend. `--draw-ellipse` adds the 3σ ellipses at the start
+(solid) and end (dashed) of the exposure; `--draw-nominal` marks the ephemeris
+positions at start and end with ticks that leave the position itself clear, and
+the predicted motion as an arrow beside the trail. Ellipse and ephemeris have
+different colours: red and blue (`dodgerblue`) on single cutouts; on mosaics
+each image has its own pair (`OVERLAY_COLOURS`: red/blue, orange/green,
+magenta/cyan, gold/purple, brown/teal), with its footprint in the ellipse colour.
 
 **Outputs** (in `--out`): `<Name>/<image>.fits`, `.png`, `_annotated.png`;
-`<Name>/mosaic_<night>_<n>.fits`, `.png`, `_annotated.png`;
+`<Name>/mosaic_<night>_<n>.fits`, `.png`, `_annotated.png`. `--type` picks
+any combination of `png`, `annotated` and `fits` (default: all three); the
+index columns of files not written are empty. Always written:
 `cutouts_index.csv` and `mosaics_index.csv` (one row per cutout or mosaic: box,
 covered fraction, orientation, stretch levels, P_pos, file paths);
 `cutouts_skipped.csv`; `run_info.json` (settings, versions, command). The
@@ -753,6 +760,9 @@ checks on synthetic images are in `validation/check_cutouts.py`
 ```bash
 j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts \
   --draw-ellipse --draw-nominal
+# only the annotated PNGs and the FITS cutouts
+j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts \
+  --draw-ellipse --draw-nominal --type annotated fits
 ```
 
 ## Appendix A. Photometry code walkthrough

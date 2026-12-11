@@ -4,6 +4,8 @@
         --draw-ellipse --draw-nominal
     j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts \\
         --pmin 0.1 --names 2020UL3 2001QY177
+    j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts \\
+        --draw-ellipse --draw-nominal --type annotated fits
 
 For every object-image pair of a j-pod run (one row of an <image>_results.csv),
 cut from the image the region where the object can be during the exposure,
@@ -30,7 +32,7 @@ and render it for inspection. The method follows the Rubin EDP2 cutouts
   the image after iterative +-5 sigma rejection (up to 5 iterations), mapped
   linearly to 8-bit grey; exact vertical row reversal; NaN transparent.
 
-Outputs, in --out:
+types, in --out (--type chooses any of png, annotated, fits; default all):
 
 * <Name>/<image>.fits             cutout in the image's native orientation, with
                                   its WCS and provenance cards (NaN off the image)
@@ -74,6 +76,9 @@ from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
+from matplotlib.offsetbox import AnchoredOffsetbox, DrawingArea
+from matplotlib.patches import FancyArrowPatch
+from matplotlib.text import Text
 from scipy.ndimage import map_coordinates
 
 from . import __version__
@@ -351,20 +356,23 @@ def write_png(path, grey, alpha, text):
 
 
 def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, title, pixel_scale):
-    """The PNG's pixels with overlays and a compass. Pixels off the image(s) are
-    transparent and show the figure background.
+    """The PNG's pixels with overlays, a compass and a legend. Pixels off the
+    image(s) are transparent and show the white background.
 
     overlays: list of dicts with "kind" ("ellipse_start", "ellipse_end",
     "nominal", "footprint"), coordinates in cutout pixels (y up) and "colour",
     "label". compass: {"N": (dx, dy), "E": (dx, dy)} pixel vectors at the centre.
+    The legend and the compass are outside the image, at a fixed size in points,
+    so that they look the same whatever the shape of the cutout.
     """
     height, width = grey.shape
     rgba = np.dstack([grey, grey, grey, alpha])
-    size = 8.0
-    figsize = (size, size * height / width) if width >= height else (size * width / height, size)
-    fig, ax = plt.subplots(figsize=(figsize[0], figsize[1] + 0.9))
-    fig.patch.set_facecolor("#c9d6e3")
-    ax.set_facecolor("#c9d6e3")
+    long_side = 8.0   # [in], the longer side of the image area
+    image_w, image_h = ((long_side, long_side * height / width) if width >= height
+                        else (long_side * width / height, long_side))
+    fig, ax = plt.subplots(figsize=(image_w + 0.9, max(image_h, 1.6) + 1.2))
+    fig.patch.set_facecolor("white")
+    ax.set_facecolor("white")
     ax.imshow(rgba, origin="upper", interpolation="nearest")
     # Reticle ticks with a gap, so that the markers do not hide the object itself.
     gap, tick = max(6.0, 0.015 * min(width, height)), max(10.0, 0.03 * min(width, height))
@@ -378,7 +386,7 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
             ax.plot(px, py, color=colour, label=label, **style)
         elif kind == "nominal":
             (sx, ex), (sy, ey) = points_to_display(item["x"], item["y"], grey.shape, flip_x, n_rot)
-            # start: ticks left and below the position; end: right and above.
+            # start: ticks left and below the position; end: right and above, lighter.
             for (px, py), sign, part in (((sx, sy), 1.0, "start"), ((ex, ey), -1.0, "end")):
                 ax.plot([px - sign * (gap + tick), px - sign * gap], [py, py], color=colour, lw=1.4,
                         label=f"{label}, {part}" if label else None, alpha=1.0 if sign > 0 else 0.6)
@@ -393,18 +401,6 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
         else:
             raise ValueError(f"unknown overlay kind {kind!r}")
 
-    # Compass from the WCS at the cutout centre (length: 8% of the shorter side).
-    length = 0.08 * min(width, height)
-    origin = (width - 1.8 * length, height - 1.8 * length)   # bottom right
-    for label, colour in (("N", "cyan"), ("E", "yellow")):
-        vx, vy = display_vector(*compass[label], flip_x, n_rot)
-        norm = np.hypot(vx, vy)
-        vx, vy = vx / norm * length, vy / norm * length
-        ax.annotate("", xy=(origin[0] + vx, origin[1] + vy), xytext=origin,
-                    arrowprops=dict(arrowstyle="-|>", color=colour, lw=1.2, shrinkA=0, shrinkB=0))
-        ax.text(origin[0] + 1.25 * vx, origin[1] + 1.25 * vy, label, color=colour,
-                ha="center", va="center", fontsize=9, fontweight="bold")
-
     ax.set_xlim(-0.5, width - 0.5)
     ax.set_ylim(height - 0.5, -0.5)
     ax.set_xlabel(f"display column [px, {pixel_scale:.3f}\"/px]")
@@ -412,40 +408,76 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
     ax.set_title(title, fontsize=8)
     if ax.get_legend_handles_labels()[0]:
         # Outside the image, so that it does not cover the data.
-        ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=7, framealpha=0.9)
-    fig.tight_layout()
-    fig.savefig(path, dpi=150, bbox_inches="tight")
+        ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=7, framealpha=0.9,
+                  borderaxespad=0.0)
+    ax.add_artist(_compass_box(ax, compass, flip_x, n_rot))
+    fig.savefig(path, dpi=300, bbox_inches="tight", facecolor="white")
     plt.close(fig)
 
 
-def render(base, data, wcs, overlays, title, png_text):
-    """Orientation, Sect. 2.4 stretch, <base>.png and <base>_annotated.png of a
-    cutout or mosaic (data in FITS order, with its WCS). Raises UnusableCutout
-    when no stretch can show it. Returns the rendering record for the index."""
+def _compass_box(ax, compass, flip_x, n_rot, size_pt=64.0, arrow_pt=24.0):
+    """North and East arrows of fixed length in points (not in image pixels, so
+    they are never stretched), in a box at the lower right, outside the image."""
+    area = DrawingArea(size_pt, size_pt, 0.0, 0.0)
+    centre = size_pt / 2.0
+    for label in ("N", "E"):
+        col, row = display_vector(*compass[label], flip_x, n_rot)
+        dx, dy = col, -row                  # display rows grow downward; points grow upward
+        norm = np.hypot(dx, dy)
+        dx, dy = dx / norm * arrow_pt, dy / norm * arrow_pt
+        area.add_artist(FancyArrowPatch((centre, centre), (centre + dx, centre + dy),
+                                        arrowstyle="-|>", mutation_scale=9, color="black",
+                                        lw=1.2, shrinkA=0, shrinkB=0))
+        area.add_artist(Text(centre + 1.3 * dx, centre + 1.3 * dy, label, color="black",
+                             ha="center", va="center", fontsize=9, fontweight="bold"))
+    return AnchoredOffsetbox(loc="lower left", child=area, pad=0.0, frameon=False,
+                             bbox_to_anchor=(1.01, 0.0), bbox_transform=ax.transAxes, borderpad=0.0)
+
+
+def render(base, data, wcs, overlays, title, png_text, types):
+    """Orientation, Sect. 2.4 stretch, and the PNGs in `types` ("png":
+    <base>.png, "annotated": <base>_annotated.png) of a cutout or mosaic (data
+    in FITS order, with its WCS). Raises UnusableCutout when no stretch can show
+    it. Without either PNG no stretch is computed (its columns are NaN). Returns
+    the rendering record for the index."""
     height, width = data.shape
     xc, yc = (width - 1) / 2, (height - 1) / 2
     flip_x, n_rot, residual = display_orientation(wcs, xc, yc)
+    record = {
+        "covered_fraction": float(np.isfinite(data).mean()),
+        "mirror_x": flip_x, "n_rot90": n_rot, "north_residual [deg]": residual,
+        "black_level": np.nan, "white_level": np.nan, "stretch_sample": "", "n_stretch_pixels": 0,
+        "png": None, "annotated_png": None,
+    }
+    if not {"png", "annotated"} & types:
+        return record
     display = to_display(data, flip_x, n_rot)
     vmin, vmax, n_sampled, sample = stretch_limits(
         display, PNG_STRETCH_CENTRAL_FRACTION, PNG_STRETCH_SIGMA, PNG_STRETCH_MAXITERS,
         PNG_STRETCH_MIN_SAMPLES)
+    record.update({"black_level": vmin, "white_level": vmax, "stretch_sample": sample,
+                   "n_stretch_pixels": n_sampled})
     grey, alpha = grey_alpha(display, vmin, vmax)
-    png_path = base.with_name(base.name + ".png")
-    annotated_path = base.with_name(base.name + "_annotated.png")
-    write_png(png_path, grey, alpha, {**png_text, "Black level": vmin, "White level": vmax,
-                                      "Mirror x": flip_x, "rot90 turns": n_rot,
-                                      "Software": f"j-pod {__version__}"})
-    compass = {"N": _unit_pixel_vector(wcs, xc, yc, 0.0), "E": _unit_pixel_vector(wcs, xc, yc, 90.0)}
-    pixel_scale = float(np.mean(proj_plane_pixel_scales(wcs.celestial)) * 3600.0)
-    title = f"{title}\nlinear stretch [{vmin:.4g}, {vmax:.4g}]   North {residual:+.2f}° from up"
-    write_annotated_png(annotated_path, grey, alpha, overlays, flip_x, n_rot, compass, title, pixel_scale)
-    return {
-        "covered_fraction": float(np.isfinite(data).mean()),
-        "mirror_x": flip_x, "n_rot90": n_rot, "north_residual [deg]": residual,
-        "black_level": vmin, "white_level": vmax,
-        "stretch_sample": sample, "n_stretch_pixels": n_sampled,
-        "png": png_path, "annotated_png": annotated_path,
-    }
+    if "png" in types:
+        record["png"] = base.with_name(base.name + ".png")
+        write_png(record["png"], grey, alpha, {**png_text, "Black level": vmin, "White level": vmax,
+                                               "Mirror x": flip_x, "rot90 turns": n_rot,
+                                               "Software": f"j-pod {__version__}"})
+    if "annotated" in types:
+        record["annotated_png"] = base.with_name(base.name + "_annotated.png")
+        compass = {"N": _unit_pixel_vector(wcs, xc, yc, 0.0), "E": _unit_pixel_vector(wcs, xc, yc, 90.0)}
+        pixel_scale = float(np.mean(proj_plane_pixel_scales(wcs.celestial)) * 3600.0)
+        title = f"{title}\nlinear stretch [{vmin:.4g}, {vmax:.4g}]   North {residual:+.2f}° from up"
+        write_annotated_png(record["annotated_png"], grey, alpha, overlays, flip_x, n_rot, compass,
+                            title, pixel_scale)
+    return record
+
+
+def _output_paths(record, fits_path, out_dir):
+    """Index columns of the files written ('' for those not asked for)."""
+    as_text = lambda path: str(path.relative_to(out_dir)) if path is not None else ""
+    return {"fits": as_text(fits_path), "png": as_text(record["png"]),
+            "annotated_png": as_text(record["annotated_png"])}
 
 
 def _unit_pixel_vector(wcs, x, y, position_angle_deg, step=10 * u.arcsec):
@@ -577,19 +609,20 @@ def read_pairs(selected, files):
     return pairs
 
 
-def pair_overlays(pair, to_target, colour, label, draw_ellipse, draw_nominal):
+def pair_overlays(pair, to_target, colours, label, draw_ellipse, draw_nominal):
     """Overlays of a pair, mapped by to_target from the image's pixels to the
-    cutout's (y up)."""
+    cutout's (y up). colours: (ellipse colour, ephemeris-position colour)."""
+    ellipse_colour, nominal_colour = colours
     overlays = []
     if draw_ellipse:
         for kind, (x, y) in (("ellipse_start", (pair.x0, pair.y0)), ("ellipse_end", (pair.x1, pair.y1))):
             ex, ey = to_target(*ellipse_outline(x, y, pair.a, pair.b, pair.angle))
             part = "start" if kind == "ellipse_start" else "end"
-            overlays.append({"kind": kind, "x": ex, "y": ey, "colour": colour,
+            overlays.append({"kind": kind, "x": ex, "y": ey, "colour": ellipse_colour,
                              "label": f"{label}{ELLIPSE_NSIGMA:g}σ ellipse, {part}"})
     if draw_nominal:
         nx_, ny_ = to_target(np.array([pair.x0, pair.x1]), np.array([pair.y0, pair.y1]))
-        overlays.append({"kind": "nominal", "x": nx_, "y": ny_, "colour": colour,
+        overlays.append({"kind": "nominal", "x": nx_, "y": ny_, "colour": nominal_colour,
                          "label": f"{label}ephemeris"})
     return overlays
 
@@ -615,7 +648,7 @@ class _ImageData:
 # ---------------------------------------------------------------------------
 # Single-image cutouts (native pixels)
 # ---------------------------------------------------------------------------
-def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal):
+def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types):
     """Cutout of one image around one pair. Returns (index_row, None) or
     (None, skipped_row)."""
     image = pair.image
@@ -641,48 +674,47 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal):
     folder.mkdir(parents=True, exist_ok=True)
     stem = folder / image.path.stem
     overlays = pair_overlays(pair, lambda x, y: (np.asarray(x) - ix0, np.asarray(y) - iy0),
-                             "red", "", draw_ellipse, draw_nominal)
+                             OVERLAY_COLOURS[0], "", draw_ellipse, draw_nominal)
     title = (f"{pair.name}   {image.name}\nstart {image.start.utc.isot} UTC   V = {pair.v:.2f}   "
              f"P_pos = {pair.p_pos:.3g}   P_det = {pair.p_det:.3g}   "
              f"{ELLIPSE_NSIGMA:g}σ ellipse {pair.smaa:.1f}\" x {pair.smia:.1f}\"")
     try:
         rendering = render(stem, cutout.data, cutout.wcs, overlays, title, {
             "Object": pair.name, "Source image": image.name,
-            "Exposure start (UTC)": image.start.utc.isot})
+            "Exposure start (UTC)": image.start.utc.isot}, types)
     except UnusableCutout as error:
         return None, {**base, "width [px]": width, "height [px]": height, "reason": str(error)}
 
-    fits_path = stem.with_name(stem.name + ".fits")
-    write_fits(fits_path, cutout.data, cutout.wcs, {
-        **_source_cards(image.header),
-        "OBJECT": (pair.name, "NEA designation (j-pod catalog)"),
-        "SRCIMAGE": (image.name, "source image"),
-        "DATE-BEG": (image.start.utc.isot, "exposure start (UTC)"),
-        "DATE-END": (image.end.utc.isot, "exposure end (UTC)"),
-        "NIGHT": (image.night, "night (local date of the evening)"),
-        "XORIGIN": (ix0, "0-based x of cutout pixel 0 in the source image"),
-        "YORIGIN": (iy0, "0-based y of cutout pixel 0 in the source image"),
-        "RA_BEG": (pair.ra0, "[deg] predicted RA at exposure start"),
-        "DEC_BEG": (pair.dec0, "[deg] predicted Dec at exposure start"),
-        "RA_END": (pair.ra1, "[deg] predicted RA at exposure end"),
-        "DEC_END": (pair.dec1, "[deg] predicted Dec at exposure end"),
-        "SMAA3SIG": (pair.smaa, "[arcsec] 3-sigma semi-major axis"),
-        "SMIA3SIG": (pair.smia, "[arcsec] 3-sigma semi-minor axis"),
-        "LOV_PA": (pair.lov_pa, "[deg] major-axis PA, North through East"),
-        "VPRED": (pair.v, "[mag] predicted V"),
-        "P_POS": (pair.p_pos, "j-pod P_pos in this image"),
-        "P_DET": (pair.p_det, "j-pod P_det in this image"),
-        "JPODVER": (__version__, "j-pod version"),
-    })
+    fits_path = stem.with_name(stem.name + ".fits") if "fits" in types else None
+    if fits_path is not None:
+        write_fits(fits_path, cutout.data, cutout.wcs, {
+            **_source_cards(image.header),
+            "OBJECT": (pair.name, "NEA designation (j-pod catalog)"),
+            "SRCIMAGE": (image.name, "source image"),
+            "DATE-BEG": (image.start.utc.isot, "exposure start (UTC)"),
+            "DATE-END": (image.end.utc.isot, "exposure end (UTC)"),
+            "NIGHT": (image.night, "night (local date of the evening)"),
+            "XORIGIN": (ix0, "0-based x of cutout pixel 0 in the source image"),
+            "YORIGIN": (iy0, "0-based y of cutout pixel 0 in the source image"),
+            "RA_BEG": (pair.ra0, "[deg] predicted RA at exposure start"),
+            "DEC_BEG": (pair.dec0, "[deg] predicted Dec at exposure start"),
+            "RA_END": (pair.ra1, "[deg] predicted RA at exposure end"),
+            "DEC_END": (pair.dec1, "[deg] predicted Dec at exposure end"),
+            "SMAA3SIG": (pair.smaa, "[arcsec] 3-sigma semi-major axis"),
+            "SMIA3SIG": (pair.smia, "[arcsec] 3-sigma semi-minor axis"),
+            "LOV_PA": (pair.lov_pa, "[deg] major-axis PA, North through East"),
+            "VPRED": (pair.v, "[mag] predicted V"),
+            "P_POS": (pair.p_pos, "j-pod P_pos in this image"),
+            "P_DET": (pair.p_det, "j-pod P_det in this image"),
+            "JPODVER": (__version__, "j-pod version"),
+        })
     return {
         **base,
         "start_utc": image.start.utc.isot, "end_utc": image.end.utc.isot, "V [mag]": pair.v,
         "x_start [px]": pair.x0, "y_start [px]": pair.y0, "x_end [px]": pair.x1, "y_end [px]": pair.y1,
         "x_origin [px]": ix0, "y_origin [px]": iy0, "width [px]": width, "height [px]": height,
         **{k: v for k, v in rendering.items() if k not in ("png", "annotated_png")},
-        "fits": str(fits_path.relative_to(out_dir)),
-        "png": str(rendering["png"].relative_to(out_dir)),
-        "annotated_png": str(rendering["annotated_png"].relative_to(out_dir)),
+        **_output_paths(rendering, fits_path, out_dir),
     }, None
 
 
@@ -828,7 +860,7 @@ def mosaic_sky(values, data, method):
     return float(np.median(kept)), where
 
 
-def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal):
+def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types):
     """Mosaics of the pairs of one object and one night (several images).
     Returns (index_rows, skipped_rows)."""
     pairs = sorted(pairs, key=lambda p: p.image.start.utc.jd)
@@ -871,13 +903,13 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal):
         stem = folder / f"mosaic_{night}_{n_layer}"
         overlays = []
         for j, p in enumerate(members):
-            colour = MOSAIC_COLOURS[j % len(MOSAIC_COLOURS)]
+            colours = OVERLAY_COLOURS[j % len(OVERLAY_COLOURS)]
             to_grid = (lambda image: lambda x, y: grid_wcs.world_to_pixel(
                 image.wcs.pixel_to_world(np.asarray(x, dtype=float), np.asarray(y, dtype=float))))(p.image)
             label = f"{j + 1}: {p.image.start.utc.isot[11:19]} "
-            overlays += pair_overlays(p, to_grid, colour, label, draw_ellipse, draw_nominal)
+            overlays += pair_overlays(p, to_grid, colours, label, draw_ellipse, draw_nominal)
             fx, fy = to_grid(*_image_border(p.image))
-            overlays.append({"kind": "footprint", "x": fx, "y": fy, "colour": colour,
+            overlays.append({"kind": "footprint", "x": fx, "y": fy, "colour": colours[0],
                              "label": f"{j + 1}: {p.image.name}"})
         title = (f"{name}   night {night}   mosaic {n_layer} of {len(layers)}: {len(members)} images, "
                  f"resampled (bilinear)\nsum of P_pos = {sum(p.p_pos for p in members):.3g}   "
@@ -891,7 +923,7 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal):
                   "width [px]": shape[1], "height [px]": shape[0]}
         try:
             rendering = render(stem, mosaic, grid_wcs, overlays, title, {
-                "Object": name, "Night": night, "Source images": record["images"]})
+                "Object": name, "Night": night, "Source images": record["images"]}, types)
         except UnusableCutout as error:
             skipped_rows.append({**record, "reason": str(error)})
             continue
@@ -910,16 +942,15 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal):
             cards[f"SKY{j}"] = (skies[j - 1][0], f"sky subtracted from image {j} ({skies[j - 1][1]})")
             cards[f"TBEG{j}"] = (p.image.start.utc.isot, f"exposure start of image {j} (UTC)")
             cards[f"P_POS{j}"] = (p.p_pos, f"j-pod P_pos in image {j}")
-        fits_path = stem.with_name(stem.name + ".fits")
-        source_hdu = fits.ImageHDU(data=source, name="SOURCE")
-        source_hdu.header["COMMENT"] = "index of the source image of each pixel (IMAGEn: n - 1), -1: none"
-        write_fits(fits_path, mosaic, grid_wcs, cards, extra_hdus=(source_hdu,))
+        fits_path = stem.with_name(stem.name + ".fits") if "fits" in types else None
+        if fits_path is not None:
+            source_hdu = fits.ImageHDU(data=source, name="SOURCE")
+            source_hdu.header["COMMENT"] = "index of the source image of each pixel (IMAGEn: n - 1), -1: none"
+            write_fits(fits_path, mosaic, grid_wcs, cards, extra_hdus=(source_hdu,))
         index_rows.append({
             **record,
             **{k: v for k, v in rendering.items() if k not in ("png", "annotated_png")},
-            "fits": str(fits_path.relative_to(out_dir)),
-            "png": str(rendering["png"].relative_to(out_dir)),
-            "annotated_png": str(rendering["annotated_png"].relative_to(out_dir)),
+            **_output_paths(rendering, fits_path, out_dir),
         })
     return index_rows, skipped_rows
 
@@ -927,7 +958,11 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal):
 # ---------------------------------------------------------------------------
 # Command line
 # ---------------------------------------------------------------------------
-MOSAIC_COLOURS = ("red", "deepskyblue", "lime", "magenta", "orange", "yellow", "white")
+# (3-sigma ellipse, ephemeris position) colours: image 1 of a mosaic and single
+# cutouts, then the other images of a mosaic. Warm for ellipses, cool for positions.
+OVERLAY_COLOURS = (("darkorange", "limegreen"), ("magenta", "cyan"),
+                   ("gold", "mediumpurple"), ("red", "dodgerblue"), ("saddlebrown", "teal"))
+TYPES = ("png", "annotated", "fits")
 
 
 def settings():
@@ -956,7 +991,11 @@ SKIPPED_COLUMNS = ["Name", "image", "night", "images", "P_pos", "P_det", "SMAA_3
                    "width [px]", "height [px]", "reason"]
 
 
-def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal, cache_size=4):
+def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal, types=TYPES,
+        cache_size=4):
+    types = set(types)
+    if not types or types - set(TYPES):
+        raise ValueError(f"types must be a non-empty subset of {TYPES}, not {sorted(types)}")
     selected = read_result_tables(tables_dir, pmin, names)
     if not selected:
         raise ValueError(f"no row of {tables_dir} has P_det >= {pmin}"
@@ -983,7 +1022,7 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
         print(f"[{k}/{len(by_image)}] {path.name}: {len(image_pairs)} objects")
         data = cache.get(image_pairs[0].image)
         for pair in image_pairs:
-            made, skipped = single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal)
+            made, skipped = single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types)
             if made:
                 index_rows.append(made)
             else:
@@ -997,7 +1036,7 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
     mosaic_rows = []
     for (name, night), group in sorted(groups.items(), key=lambda item: (item[0][1], item[0][0])):
         print(f"Mosaic candidates: {name}, night {night}, {len(group)} images")
-        made, skipped = night_mosaics(group, cache, out_dir, draw_ellipse, draw_nominal)
+        made, skipped = night_mosaics(group, cache, out_dir, draw_ellipse, draw_nominal, types)
         print(f"  -> {len(made)} mosaics" + ("" if made else
               " (the images are repeated exposures of one field: each keeps its own cutout)"))
         mosaic_rows += made
@@ -1022,6 +1061,7 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
         "names": names,
         "draw_ellipse": draw_ellipse,
         "draw_nominal": draw_nominal,
+        "types": sorted(types),
         "n_images": len(selected),
         "n_cutouts": len(index_rows),
         "n_mosaics": len(mosaic_rows),
@@ -1054,10 +1094,14 @@ def main(argv=None):
     parser.add_argument("--draw-nominal", action="store_true",
                         help="Mark the ephemeris (nominal) positions at the start and end of the\n"
                         + "exposure, and the motion, on the annotated PNGs")
+    parser.add_argument("--type", nargs="+", choices=TYPES, default=list(TYPES),
+                        help="File type to write for each cutout and mosaic: any of png (1:1 PNG),\n"
+                        + "annotated (annotated PNG), fits (FITS cutout). Default: all three")
     args = parser.parse_args(argv)
     if not 0.0 <= args.pmin <= 1.0:
         parser.error("--pmin must be in [0, 1]")
-    run(args.tables, args.dir, args.out, args.pmin, args.names, args.draw_ellipse, args.draw_nominal)
+    run(args.tables, args.dir, args.out, args.pmin, args.names, args.draw_ellipse, args.draw_nominal,
+        args.type)
 
 
 if __name__ == "__main__":
