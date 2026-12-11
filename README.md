@@ -23,6 +23,11 @@ optional summary:
    (`-j/--workers`). No online service (SkyBoT, MPC, JPL Horizons) is used.
 4. `j-pod-summary` (optional): combine the per-image result tables into
    per-pair, per-object and per-image totals, and optionally compare two runs.
+5. `j-pod-cutouts` (optional): for manual inspection, cut from each image the
+   region where each NEA can be (its 3σ ellipse swept over the exposure, at
+   least 600×600 px), mosaic the images of one night that an ellipse spans, and
+   render FITS cutouts and PNGs (stretch of Rubin EDP2, arXiv:2609.30361
+   Sect. 2.4).
 
 The pipeline is intended for observation planning and survey-level
 recoverability studies; its primary targets are J-PLUS and J-VAR (T80Cam)
@@ -178,6 +183,15 @@ j-pod -d /data/jvar/ -e ephemerides/nea_ephemerides.parquet -j 3 \
 
 # 5. Totals over all images (optional)
 j-pod-summary --tables output/tables --out summary/
+
+# 6. Cutouts, mosaics and PNGs for manual inspection (optional), with the 3-sigma
+#    ellipses and the ephemeris positions drawn on the annotated PNGs
+j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts \
+  --draw-ellipse --draw-nominal
+#    only pairs with P_det >= 0.1, or only some objects
+j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_p01 --pmin 0.1
+j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_sel \
+  --names 2020UL3 2001QY177 --draw-ellipse
 ```
 
 Propagation and detection over thousands of images take tens of minutes

@@ -19,6 +19,7 @@ dependencies = [
     "rebound>=4.4.11,<5",   # ASSIST 1.2.x supports REBOUND 4 only
     "assist==1.2.3",
     "pebble",               # process pool with a per-task time limit
+    "pillow",               # PNG cutouts (j-pod-cutouts); also a matplotlib dependency
 ]   # JPL kernels (de440.bsp, sb441-n16.bsp) are downloaded manually: see README
 
 [project.optional-dependencies]
@@ -31,6 +32,7 @@ j-pod-catalog = "jpod.catalog.build:main"
 j-pod-propagate = "jpod.propagator.assist_propagation:main"
 j-pod-index = "jpod.propagator.image_index:main"
 j-pod-summary = "jpod.summarize:main"
+j-pod-cutouts = "jpod.cutouts:main"
 
 [tool.setuptools.packages.find]
 include = ["jpod", "jpod.*"]

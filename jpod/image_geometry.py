@@ -51,6 +51,7 @@ class ImageInfo:
     header_fwhm_unit: str | None = None
     header_fwhm_source: str | None = None
     header_profile: str = "generic"
+    header: fits.Header | None = None   # copy of the image HDU's header
 
 
 def build_wcs(header):
@@ -164,6 +165,7 @@ def load_image(fits_file: str, observatory_code = None, time_reference = None, d
         header_fwhm_unit=metadata.header_fwhm_unit,
         header_fwhm_source=metadata.header_fwhm_source,
         header_profile=metadata.profile_name,
+        header=header,
     )
 
 
