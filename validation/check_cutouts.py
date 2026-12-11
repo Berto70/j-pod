@@ -1,0 +1,400 @@
+"""Checks of j-pod-cutouts on synthetic T80Cam images (header of
+validation/header_example.txt, shrunk to 1501 x 1401 pixels, Gaussian noise and
+injected point sources at known sky positions).
+
+    python -m pytest validation/check_cutouts.py -q
+
+What is checked:
+* the display orientation (exact flips/turns) against eight WCS orientations, and
+  the array and point transforms against each other;
+* that a source injected at the predicted position lands where the overlay puts
+  it, and that sources injected 30" North and 30" East of it appear above and to
+  the left in the PNG;
+* the cutout box: minimum side, ellipse and motion extent, clipping at the edge
+  (NaN pixels, alpha 0), and the skip of oversized boxes;
+* that an ellipse spanning two abutting images of one night gives one cutout in
+  each and a mosaic of both, with sources at their sky positions; that a repeated
+  exposure of the same field is not mosaicked; the night label;
+* the WCS of the written FITS cutout (TPV) against the image's, offset by the origin;
+* the stretch limits against an independent implementation of Sect. 2.4.
+"""
+import importlib.util
+from pathlib import Path
+
+import astropy.units as u
+import numpy as np
+import pandas as pd
+import pytest
+from astropy.coordinates import SkyCoord
+from astropy.io import fits
+from astropy.table import QTable
+from astropy.time import Time
+from astropy.wcs import WCS
+from PIL import Image
+
+from jpod import cutouts
+from jpod.config import CUTOUT_MIN_SIDE_PX, CUTOUT_PADDING_ARCSEC
+from jpod.output import save_table_csv
+
+HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("make_synthetic_fits", HERE / "make_synthetic_fits.py")
+make_synthetic_fits = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(make_synthetic_fits)
+
+NX, NY = 1501, 1401
+SKY, NOISE = 224.0, 15.8       # ADU, as make_synthetic_fits
+FWHM_PX, AMPLITUDE = 3.0, 3000.0
+TEST_MAX_SIDE_PX = 1800
+
+
+def small_header(crval=None, shift_hours=0.0):
+    header = make_synthetic_fits.header_from_dump(HERE / "header_example.txt")
+    header["NAXIS1"], header["NAXIS2"] = NX, NY
+    header["CRPIX1"], header["CRPIX2"] = (NX + 1) / 2, (NY + 1) / 2
+    if crval is not None:
+        header["CRVAL1"], header["CRVAL2"] = crval
+    for card in ("DATE-OBS", "DATE-END"):
+        header[card] = (Time(header[card]) + shift_hours * u.hour).isot
+    return header
+
+
+def write_image(path, header, sources, seed):
+    """Noise image with Gaussian point sources at the given sky positions."""
+    rng = np.random.default_rng(seed)
+    data = rng.normal(SKY, NOISE, size=(NY, NX))
+    wcs = WCS(header)
+    yy, xx = np.mgrid[0:NY, 0:NX]
+    sigma = FWHM_PX / 2.3548
+    for coord in sources:
+        x, y = wcs.world_to_pixel(coord)
+        data += AMPLITUDE * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / (2 * sigma**2))
+    hdu = fits.ImageHDU(data=data.astype(np.float32), header=header, name="IMAGE")
+    fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
+    return wcs
+
+
+def write_table(path, rows):
+    """A result table in j-pod's CSV format (save_table_csv)."""
+    table = QTable()
+    table["Name"] = [r["Name"] for r in rows]
+    for name, unit in (("RA", u.deg), ("DEC", u.deg), ("RA_end", u.deg), ("DEC_end", u.deg),
+                       ("SMAA_3sigma", u.arcsec), ("SMIA_3sigma", u.arcsec), ("LOV_PA", u.deg),
+                       ("V", u.mag)):
+        table[name] = [r[name] for r in rows] * unit
+    table["P_pos"] = [r["P_pos"] for r in rows]
+    table["P_det"] = [r["P_det"] for r in rows]
+    save_table_csv(table, str(path.parent), path.name, table.colnames)
+
+
+def row(name, start, end, smaa, smia, pa, p_pos=0.9, p_det=0.5):
+    return {"Name": name, "RA": start.ra.deg, "DEC": start.dec.deg, "RA_end": end.ra.deg,
+            "DEC_end": end.dec.deg, "SMAA_3sigma": smaa, "SMIA_3sigma": smia, "LOV_PA": pa,
+            "V": 19.0, "P_pos": p_pos, "P_det": p_det}
+
+
+def brightest(display, near, radius):
+    """(column, row) of the brightest pixel within radius of near."""
+    c0, r0 = int(round(near[0])), int(round(near[1]))
+    box = display[r0 - radius: r0 + radius + 1, c0 - radius: c0 + radius + 1]
+    r, c = np.unravel_index(np.nanargmax(box), box.shape)
+    return c0 - radius + c, r0 - radius + r
+
+
+# ---------------------------------------------------------------------------
+# Orientation and transforms
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("flip_x", [False, True])
+@pytest.mark.parametrize("n_rot", [0, 1, 2, 3])
+def test_point_and_array_transforms_agree(flip_x, n_rot):
+    rng = np.random.default_rng(1)
+    shape = (7, 11)
+    for _ in range(20):
+        y, x = rng.integers(0, shape[0]), rng.integers(0, shape[1])
+        array = np.zeros(shape)
+        array[y, x] = 1.0
+        shown = cutouts.to_display(array, flip_x, n_rot)
+        col, row_ = cutouts.points_to_display(x, y, shape, flip_x, n_rot)
+        assert shown[int(row_), int(col)] == 1.0
+        # A pixel vector maps like the difference of two points.
+        c1, r1 = cutouts.points_to_display(x + 1.0, y + 2.0, shape, flip_x, n_rot)
+        assert np.allclose(cutouts.display_vector(1.0, 2.0, flip_x, n_rot), (c1 - col, r1 - row_))
+
+
+@pytest.mark.parametrize("rotation_deg", [0.0, 0.5, 90.0, 180.0, 270.0, -44.0])
+@pytest.mark.parametrize("east_right", [False, True])
+def test_display_orientation(rotation_deg, east_right):
+    """North ends up (within 45 deg) and East left, whatever the WCS."""
+    w = WCS(naxis=2)
+    w.wcs.ctype = ["RA---TAN", "DEC--TAN"]
+    w.wcs.crval = [150.0, 20.0]
+    w.wcs.crpix = [50.0, 50.0]
+    th = np.radians(rotation_deg)
+    rot = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+    scale = 0.55 / 3600
+    parity = np.diag([scale if east_right else -scale, scale])
+    w.wcs.cd = rot @ parity
+    flip_x, n_rot, residual = cutouts.display_orientation(w, 50.0, 50.0)
+    assert abs(residual) <= 45.0
+    north = cutouts._unit_pixel_vector(w, 50.0, 50.0, 0.0)
+    east = cutouts._unit_pixel_vector(w, 50.0, 50.0, 90.0)
+    n_col, n_row = cutouts.display_vector(*north, flip_x, n_rot)
+    e_col, e_row = cutouts.display_vector(*east, flip_x, n_rot)
+    assert n_row < 0 and abs(n_row) > abs(n_col)       # up on the display
+    assert e_col < 0 and abs(e_col) > abs(e_row)       # left on the display
+    if rotation_deg in (0.0, 0.5):
+        assert abs(residual) < 1.0
+
+
+def test_ellipse_half_extents_match_outline():
+    for a, b, angle in ((10.0, 2.0, 0.0), (10.0, 2.0, 33.0), (5.0, 0.0, 120.0), (3.0, 3.0, 77.0)):
+        hx, hy = cutouts.ellipse_half_extents(a, b, angle)
+        x, y = cutouts.ellipse_outline(0.0, 0.0, a, b, angle, n_points=200001)
+        assert np.isclose(hx, np.abs(x).max(), rtol=1e-6) and np.isclose(hy, np.abs(y).max(), rtol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Stretch
+# ---------------------------------------------------------------------------
+def test_stretch_limits_independent():
+    rng = np.random.default_rng(3)
+    image = rng.normal(100.0, 10.0, size=(401, 301))
+    image[200, 150] = 1e5                     # a hot pixel in the centre: rejected
+    image[:, :20] = np.nan
+    vmin, vmax, n, sample = cutouts.stretch_limits(image, 0.75, 5.0, 5, 100)
+    # Independent: central box of 75% of each side, median +- 5 std, 5 iterations.
+    r0, c0 = round(401 * 0.125), round(301 * 0.125)
+    values = image[r0:401 - r0, c0:301 - c0].ravel()
+    values = values[np.isfinite(values)]
+    for _ in range(5):
+        keep = np.abs(values - np.median(values)) <= 5.0 * np.std(values)
+        if keep.all():
+            break
+        values = values[keep]
+    assert sample == "central"
+    assert np.isclose(vmin, values.min()) and np.isclose(vmax, values.max())
+    assert vmax < 1e5
+
+
+def test_stretch_uses_all_pixels_when_centre_is_empty():
+    image = np.full((100, 100), np.nan)
+    image[:, :5] = np.random.default_rng(4).normal(0.0, 1.0, size=(100, 5))
+    assert cutouts.stretch_limits(image, 0.75, 5.0, 5, 100)[3] == "all"
+    with pytest.raises(cutouts.UnusableCutout):
+        cutouts.stretch_limits(image[:10, :5], 0.75, 5.0, 5, 100)
+
+
+# ---------------------------------------------------------------------------
+# End to end on synthetic images
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="module")
+def run(tmp_path_factory):
+    root = tmp_path_factory.mktemp("cutouts")
+    images, tables = root / "images", root / "tables"
+    images.mkdir()
+    tables.mkdir()
+    header_a = small_header()
+    wcs_a = WCS(header_a)
+    scale = 0.5563  # approximate "/px, only to place the test objects
+    # Image B abuts image A on its +x side.
+    edge = wcs_a.pixel_to_world(NX - 1 + NX / 2, (NY - 1) / 2)
+    header_b = small_header((edge.ra.deg, edge.dec.deg), shift_hours=0.5)   # same night
+    header_a2 = small_header(shift_hours=1.0)   # the same field again, same night
+
+    centre = wcs_a.pixel_to_world(700.0, 650.0)
+    north = centre.directional_offset_by(0 * u.deg, 30 * u.arcsec)
+    east = centre.directional_offset_by(90 * u.deg, 30 * u.arcsec)
+    near_edge = wcs_a.pixel_to_world(40.0, 400.0)
+    mover_start, mover_end = wcs_a.pixel_to_world(300.0, 1100.0), wcs_a.pixel_to_world(1100.0, 1150.0)
+    long_ellipse = wcs_a.pixel_to_world(750.0, 300.0)
+    boundary = wcs_a.pixel_to_world(NX - 20.0, 900.0)   # its ellipse crosses into image B
+    in_a = wcs_a.pixel_to_world(NX - 150.0, 900.0)       # sources on both sides of the boundary
+    in_b = boundary.directional_offset_by(90 * u.deg, 100 * 0.5563 * u.arcsec)
+
+    write_image(images / "imgA.fits", header_a, [centre, north, east, near_edge, in_a], seed=10)
+    write_image(images / "imgB.fits", header_b, [in_b], seed=11)
+    write_image(images / "imgA2.fits", header_a2, [], seed=12)
+
+    rows_a = [
+        row("CENTRE", centre, centre, 1.0, 0.5, 0.0),
+        row("EDGE", near_edge, near_edge, 2.0, 1.0, 0.0),
+        row("MOVER", mover_start, mover_end, 2.0, 1.0, 0.0),
+        row("LONG", long_ellipse, long_ellipse, 500 * scale, 5.0, 90.0),
+        row("HUGE", centre, centre, 4000 * scale, 3000 * scale, 0.0, p_pos=0.01, p_det=0.01),
+        row("SPLIT", boundary, boundary, 200 * scale, 20 * scale, 90.0, p_pos=0.6, p_det=0.4),
+    ]
+    rows_a.append(row("REVISIT", centre, centre, 1.0, 0.5, 0.0))
+    rows_b = [row("SPLIT", boundary, boundary, 200 * scale, 20 * scale, 90.0, p_pos=0.3, p_det=0.2)]
+    rows_a2 = [row("REVISIT", centre, centre, 1.0, 0.5, 0.0)]
+    write_table(tables / "imgA_results.csv", rows_a)
+    write_table(tables / "imgB_results.csv", rows_b)
+    write_table(tables / "imgA2_results.csv", rows_a2)
+    out = root / "out"
+    # The synthetic images are 1501 px wide, so a clipped box never reaches the
+    # T80Cam setting (3000 px); lower it for this run.
+    saved = cutouts.CUTOUT_MAX_SIDE_PX
+    cutouts.CUTOUT_MAX_SIDE_PX = TEST_MAX_SIDE_PX
+    try:
+        index, mosaics, skipped = cutouts.run(tables, images, out, 0.0, None, True, True)
+    finally:
+        cutouts.CUTOUT_MAX_SIDE_PX = saved
+    return {"index": index.set_index(["Name", "image"]), "mosaics": mosaics, "skipped": skipped,
+            "out": out, "wcs_a": wcs_a, "header_a": header_a, "centre": centre,
+            "in_a": in_a, "in_b": in_b}
+
+
+def test_minimum_size_and_source_position(run):
+    entry = run["index"].loc[("CENTRE", "imgA.fits")]
+    assert entry["width [px]"] == entry["height [px]"] == CUTOUT_MIN_SIDE_PX + 1
+    assert entry["covered_fraction"] == 1.0 and entry["stretch_sample"] == "central"
+    png = np.asarray(Image.open(run["out"] / entry["png"]))
+    assert png.shape == (entry["height [px]"], entry["width [px]"], 2)   # grey + alpha, 1:1
+    with fits.open(run["out"] / entry["fits"]) as hdul:
+        data = hdul[0].data
+    shown = cutouts.to_display(data, entry["mirror_x"], entry["n_rot90"])
+    x0 = entry["x_start [px]"] - entry["x_origin [px]"]
+    y0 = entry["y_start [px]"] - entry["y_origin [px]"]
+    predicted = cutouts.points_to_display(x0, y0, data.shape, entry["mirror_x"], entry["n_rot90"])
+    found = brightest(shown, predicted, 4)
+    assert np.hypot(found[0] - predicted[0], found[1] - predicted[1]) <= 1.0
+    # The PNG holds exactly these pixels, stretched with the recorded levels.
+    grey, alpha = cutouts.grey_alpha(shown, entry["black_level"], entry["white_level"])
+    assert (png[..., 0] == grey).all() and (png[..., 1] == alpha).all()
+
+
+def test_north_up_east_left(run):
+    entry = run["index"].loc[("CENTRE", "imgA.fits")]
+    with fits.open(run["out"] / entry["fits"]) as hdul:
+        cut_wcs = WCS(hdul[0].header)
+        shape = hdul[0].data.shape
+        png = cutouts.to_display(hdul[0].data, entry["mirror_x"], entry["n_rot90"])
+    def shown(coord):
+        x, y = cut_wcs.world_to_pixel(coord)
+        return cutouts.points_to_display(x, y, shape, entry["mirror_x"], entry["n_rot90"])
+    centre = run["centre"]
+    c_col, c_row = brightest(png, shown(centre), 4)
+    n_col, n_row = brightest(png, shown(centre.directional_offset_by(0 * u.deg, 30 * u.arcsec)), 4)
+    e_col, e_row = brightest(png, shown(centre.directional_offset_by(90 * u.deg, 30 * u.arcsec)), 4)
+    assert n_row < c_row - 45 and abs(n_col - c_col) <= 3      # 30" = 54 px above
+    assert e_col < c_col - 45 and abs(e_row - c_row) <= 3      # 54 px to the left
+    assert abs(entry["north_residual [deg]"]) < 1.0
+
+
+def test_partial_cutout_at_edge(run):
+    entry = run["index"].loc[("EDGE", "imgA.fits")]
+    assert entry["x_origin [px]"] < 0 and entry["covered_fraction"] < 1.0
+    with fits.open(run["out"] / entry["fits"]) as hdul:
+        data = hdul[0].data
+    n_off = -entry["x_origin [px]"]
+    assert np.isnan(data[:, :n_off]).all() and np.isfinite(data[:, n_off:]).all()
+    png = np.asarray(Image.open(run["out"] / entry["png"]))
+    assert (png[..., 1] == 0).sum() == np.isnan(data).sum()
+    # The off-image columns are on the display's right: East is left, and the
+    # image's -x side is West.
+    assert (png[:, -1, 1] == 0).all() and (png[:, 0, 1] == 255).all()
+
+
+def test_box_holds_motion_and_ellipse(run):
+    pad = CUTOUT_PADDING_ARCSEC / 0.5563
+    mover = run["index"].loc[("MOVER", "imgA.fits")]
+    assert mover["width [px]"] >= 800 + 2 * pad and mover["height [px]"] == CUTOUT_MIN_SIDE_PX + 1
+    long_ = run["index"].loc[("LONG", "imgA.fits")]
+    assert abs(long_["width [px]"] - (1000 + 2 * pad)) <= 6       # along x: 2 x 500 px semi-axis
+    assert long_["height [px]"] == CUTOUT_MIN_SIDE_PX + 1
+
+
+def test_oversized_box_is_skipped(run):
+    skipped = run["skipped"].set_index("Name")
+    assert "HUGE" in skipped.index and "CUTOUT_MAX_SIDE_PX" in skipped.loc["HUGE", "reason"]
+    assert skipped.loc["HUGE", "width [px]"] > TEST_MAX_SIDE_PX
+    assert ("HUGE", "imgA.fits") not in run["index"].index
+
+
+def test_ellipse_spanning_two_images(run):
+    a = run["index"].loc[("SPLIT", "imgA.fits")]
+    b = run["index"].loc[("SPLIT", "imgB.fits")]
+    assert a["P_pos"] == 0.6 and b["P_pos"] == 0.3
+    assert 0 < a["covered_fraction"] < 1 and 0 < b["covered_fraction"] < 1
+    # The same sky position, seen from both cutouts, is that object's start.
+    for entry in (a, b):
+        with fits.open(run["out"] / entry["fits"]) as hdul:
+            assert hdul[0].header["OBJECT"] == "SPLIT"
+            assert hdul[0].header["SRCIMAGE"] == entry.name[1]
+
+
+def test_fits_wcs_matches_image(run):
+    entry = run["index"].loc[("LONG", "imgA.fits")]
+    with fits.open(run["out"] / entry["fits"]) as hdul:
+        header = hdul[0].header
+    cut_wcs = WCS(header)
+    assert "TPV" in header["CTYPE1"]
+    rng = np.random.default_rng(5)
+    x = rng.uniform(0, entry["width [px]"] - 1, 50)
+    y = rng.uniform(0, entry["height [px]"] - 1, 50)
+    sky_cut = cut_wcs.pixel_to_world(x, y)
+    sky_img = run["wcs_a"].pixel_to_world(x + entry["x_origin [px]"], y + entry["y_origin [px]"])
+    assert sky_cut.separation(sky_img).to_value(u.mas).max() < 0.1
+    assert header["XORIGIN"] == entry["x_origin [px]"] and header["FILTER"] == "rSDSS"
+
+
+def test_index_and_run_info(run):
+    out = run["out"]
+    assert (out / "run_info.json").is_file()
+    index = pd.read_csv(out / "cutouts_index.csv")
+    assert len(index) == 8   # CENTRE, EDGE, MOVER, LONG, SPLIT x 2, REVISIT x 2 (HUGE skipped)
+    mosaics = pd.read_csv(out / "mosaics_index.csv")
+    for table in (index, mosaics):
+        for column in ("fits", "png", "annotated_png"):
+            assert all((out / p).is_file() for p in table[column])
+
+
+def test_night_label():
+    lon = 358.98372   # Javalambre (Z32)
+    assert cutouts.night_of(Time("2017-05-27T22:04:14"), lon) == "2017-05-27"
+    assert cutouts.night_of(Time("2017-05-28T04:30:00"), lon) == "2017-05-27"
+    assert cutouts.night_of(Time("2017-05-28T12:30:00"), lon) == "2017-05-28"
+
+
+def test_mosaic_layers():
+    a = np.zeros((10, 10), bool); a[:, :5] = True          # left half
+    b = np.zeros((10, 10), bool); b[:, 4:] = True          # right half, 1 column shared
+    a2 = a.copy()                                          # the left half again
+    assert cutouts.mosaic_layers([a, b, a2], 0.5) == [[0, 1], [2]]
+    assert cutouts.mosaic_layers([a, np.zeros((10, 10), bool), b], 0.5) == [[0, 2]]
+
+
+def test_mosaic_of_two_images(run):
+    mosaics = run["mosaics"]
+    assert list(mosaics["Name"]) == ["SPLIT"]               # REVISIT: same field, no mosaic
+    entry = mosaics.iloc[0]
+    assert entry["images"] == "imgA.fits;imgB.fits" and entry["night"] == "2017-05-27"
+    assert not entry["mirror_x"] and entry["n_rot90"] == 0 and abs(entry["north_residual [deg]"]) < 1e-6
+    single = run["index"]
+    covered_a = single.loc[("SPLIT", "imgA.fits"), "covered_fraction"]
+    assert entry["covered_fraction"] > covered_a
+    with fits.open(run["out"] / entry["fits"]) as hdul:
+        data, wcs, source = hdul[0].data, WCS(hdul[0].header), hdul["SOURCE"].data
+        assert hdul[0].header["IMAGE1"] == "imgA.fits" and hdul[0].header["IMAGE2"] == "imgB.fits"
+    assert set(np.unique(source)) <= {-1, 0, 1} and (source == 0).any() and (source == 1).any()
+    assert ((source == -1) == np.isnan(data)).all()
+    # Sources from both images appear at their sky positions (within 1 px).
+    for coord, image_index in ((run["in_a"], 0), (run["in_b"], 1)):
+        x, y = wcs.world_to_pixel(coord)
+        r, c = int(round(float(y))), int(round(float(x)))
+        box = data[r - 4: r + 5, c - 4: c + 5]
+        dr, dc = np.unravel_index(np.nanargmax(box), box.shape)
+        assert np.hypot(c - 4 + dc - x, r - 4 + dr - y) <= 1.0
+        assert source[r, c] == image_index
+    png = np.asarray(Image.open(run["out"] / entry["png"]))
+    assert png.shape[:2] == data.shape and ((png[..., 1] == 0) == np.isnan(data[::-1])).all()
+
+
+def test_annotated_png_without_overlays(tmp_path):
+    grey = np.zeros((50, 60), np.uint8)
+    alpha = np.full((50, 60), 255, np.uint8)
+    cutouts.write_annotated_png(tmp_path / "a.png", grey, alpha, [], False, 0,
+                                {"N": (0.0, 1.0), "E": (-1.0, 0.0)}, "title", 0.55)
+    assert (tmp_path / "a.png").is_file()
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

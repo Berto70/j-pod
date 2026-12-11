@@ -6,7 +6,7 @@ once for each FITS file (`*.fits` and `*.fz`), sequentially or, with
 `-j/--workers` > 1, in parallel worker processes. Section 1 covers the image
 and its photometry, Sections 2–3 the two preparatory commands that build the
 ephemeris dataset, Sections 4–7 the per-image detection steps, and Section 8
-the run summary. The exact call order inside `pipeline()` is given in
+the run summary, Section 9 the inspection cutouts. The exact call order inside `pipeline()` is given in
 Section 1.1.
 
 ## 1. Load the FITS image and resolve metadata
@@ -657,6 +657,87 @@ NEA (first run minus second). The command stops if a table lacks `Name` or
 j-pod-summary --tables output/tables --out summary/
 j-pod-summary --tables output/tables --compare output_v2/tables \
   --exclude output/skipped_images.csv --out summary/
+```
+
+## 9. Cutouts for visual inspection (`j-pod-cutouts`)
+
+[`cutouts.py`](../jpod/cutouts.py) reads the result tables of a run and, for
+every object-image pair (optionally only those with `P_det` ≥ `--pmin`, or the
+objects named with `--names`), cuts the region where the object can be during
+the exposure. It follows the Rubin EDP2 cutouts (Chow et al. 2026,
+arXiv:2612.15651, Sect. 2.1; arXiv:2609.30361, Sect. 2.4), adapted to the
+uncertainty ellipse and to single-detector images. All settings are in
+`jpod/config.py` and are written to `run_info.json`.
+
+**Geometry.** The pixel positions at the exposure start and end and the
+ellipse orientation are recomputed from the image WCS exactly as `j-pod` does
+(`add_ellipse_image_angle`, `filter_in_image`); a row that would no longer
+overlap its image stops the run. The 3σ ellipse is given at the exposure start
+and, as for `P_pos`, translated with the object to the end. The region it
+sweeps has the bounding box of the two ellipses: half-widths
+\(h_x = \sqrt{a^2\cos^2\theta + b^2\sin^2\theta}\),
+\(h_y = \sqrt{a^2\sin^2\theta + b^2\cos^2\theta}\) about the start and end
+positions. That box, padded by `CUTOUT_PADDING_ARCSEC` (10″), is the cutout,
+widened about its centre to at least `CUTOUT_MIN_SIDE_PX` (600 px, 330″ for
+T80Cam; Rubin cuts 600 px = 120″) and clipped to the image extended by
+`CUTOUT_MAX_OUTSIDE_PX` (300 px). Sides are odd, so the centre is a pixel
+centre. Pixels beyond the image edge are NaN (Rubin rejects such cutouts; here
+the ellipse may run past the edge). A box still wider than
+`CUTOUT_MAX_SIDE_PX` (3000 px) is not cut and is listed in
+`cutouts_skipped.csv`.
+
+**Several images of one night.** Every image whose overlap with the ellipse
+made `j-pod` list the pair has its own row, so it gets its own cutout. When
+the pairs of one object fall on several images of the same night (the local
+date at the observatory, changing at local noon), those images are also
+mosaicked, as Rubin mosaics the detectors of a visit: a TAN grid, north up and
+east left, at the median pixel scale of the images, sized with the same rules
+to hold all the swept ellipses; each image is resampled onto it by bilinear
+interpolation (as Rubin's reprojection; `scipy.ndimage.map_coordinates`), and
+where images overlap the earliest exposure is shown (different epochs are not
+averaged). The FITS `SOURCE` extension gives the source image of each pixel.
+An image that shares more than `MOSAIC_MAX_SHARED_FRACTION` (0.5) of its
+covered area with the images already in a mosaic is a repeated exposure of the
+same field, not a neighbouring field: it starts another mosaic of that night.
+A mosaic of a single image is not made (its 1:1 cutout exists). Resampling
+correlates the noise of neighbouring pixels, so the mosaics' stretch levels
+are narrower than those of the single cutouts.
+
+**Orientation of single cutouts.** No resampling: the native pixels are
+mirrored and/or turned by multiples of 90°, the combination that brings North
+closest to up and East to left at the cutout centre. For T80Cam (East along
++x) this is a mirror of x; the remaining rotation (~0.5°) is in the index
+(`north_residual`). The FITS cutout keeps the native orientation and its WCS
+(checked to reproduce the predicted position to 1e-6 px).
+
+**PNG (arXiv:2609.30361 Sect. 2.4).** Pixels are transferred 1:1. The black
+and white levels are the range of the values left after iterative rejection
+(up to `PNG_STRETCH_MAXITERS` = 5 iterations) of values beyond
+±`PNG_STRETCH_SIGMA` = 5σ about the median, in the central box with
+`PNG_STRETCH_CENTRAL_FRACTION` = 75% of each side (the paper's "center ∼75%";
+whether it means area or side is not stated). They are mapped linearly onto
+8-bit grey; an exact vertical row reversal puts North at the top; non-finite
+pixels are transparent (alpha 0). When the central box holds fewer than
+`PNG_STRETCH_MIN_SAMPLES` finite pixels (a cutout mostly off the image), all
+finite pixels are sampled (`stretch_sample = all` in the index).
+
+**Annotated PNG.** The same pixels with a compass. `--draw-ellipse` adds the 3σ
+ellipses at the start (solid) and end (dashed) of the exposure; on mosaics,
+each image's ellipses at its own epoch, in its own colour, with its footprint.
+`--draw-nominal` marks the ephemeris positions at start and end with ticks that
+leave the position itself clear, and the predicted motion beside the trail.
+
+**Outputs** (in `--out`): `<Name>/<image>.fits`, `.png`, `_annotated.png`;
+`<Name>/mosaic_<night>_<n>.fits`, `.png`, `_annotated.png`;
+`cutouts_index.csv` and `mosaics_index.csv` (one row per cutout or mosaic: box,
+covered fraction, orientation, stretch levels, P_pos, file paths);
+`cutouts_skipped.csv`; `run_info.json` (settings, versions, command). The
+checks on synthetic images are in `validation/check_cutouts.py`
+(`python -m pytest validation/check_cutouts.py`).
+
+```bash
+j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts \
+  --draw-ellipse --draw-nominal
 ```
 
 ## Appendix A. Photometry code walkthrough

@@ -148,3 +148,55 @@ def resolve_v50_catalog_dir(workdir: Path) -> Path:
         return workdir_catalog
 
     return V50_CATALOG_DIR
+
+
+# ---------------------------------------------------------------------------
+# Cutouts for visual inspection (j-pod-cutouts)
+# ---------------------------------------------------------------------------
+# The cutout follows the Rubin EDP2 cutouts (Chow et al. 2026, arXiv:2612.15651;
+# arXiv:2609.30361, Sect. 2.4): 600 x 600 pixels around the predicted position.
+# Here the box must also hold the region where the object can be during the
+# exposure: the 3-sigma ellipse (SMAA_3sigma, SMIA_3sigma, LOV_PA, given at the
+# exposure start) swept from the start to the end position. Its pixel bounding
+# box, plus CUTOUT_PADDING_ARCSEC on each side, is the cutout, but never less than
+# CUTOUT_MIN_SIDE_PX on a side (T80Cam, 0.55"/px: 600 px = 330").
+CUTOUT_MIN_SIDE_PX = 600
+CUTOUT_PADDING_ARCSEC = 10.0
+# Pixels beyond the image edge are NaN (transparent in the PNG). The box is clipped
+# to the image extended by half the minimum side, so a position near the edge stays
+# at the centre of a minimum-size cutout, and a huge ellipse does not make a huge,
+# mostly empty array.
+CUTOUT_MAX_OUTSIDE_PX = CUTOUT_MIN_SIDE_PX // 2
+# A box centred off the image therefore loses the part beyond that margin.
+# A pair whose clipped box is wider or taller than this gets no cutout and is listed
+# in cutouts_skipped.csv (very poorly constrained orbits). Also applies to mosaics.
+CUTOUT_MAX_SIDE_PX = 3000
+# Mosaics. The images of one night whose overlap with an object's ellipse region
+# made j-pod list the pair are combined, as Rubin mosaics the detectors of one
+# visit: each image is resampled (bilinear, as arXiv:2609.30361 Sect. 2.4) onto a
+# common north-up, east-left TAN grid at the images' pixel scale. Where images
+# overlap, the earliest exposure is shown (no averaging of different epochs). An
+# image sharing more than MOSAIC_MAX_SHARED_FRACTION of its covered area with the
+# images already in a mosaic (a repeated exposure of the same field, not a
+# neighbouring field) starts another mosaic of the same night instead. Every
+# image keeps its own 1:1 cutout as well. The night is the local-mean-time date at
+# the observatory, changing at local noon.
+MOSAIC_MAX_SHARED_FRACTION = 0.5
+# Header cards of the source image copied into each FITS cutout (when present).
+CUTOUT_HEADER_CARDS = (
+    "FILTER", "EXPTIME", "TEXPTIME", "DATE-OBS", "BUNIT", "GAIN", "SATURATE",
+    "MAGLIM", "ZP", "TELESCOP", "INSTRUME",
+)
+
+# PNG display stretch, after arXiv:2609.30361 Sect. 2.4: sample the central part of
+# the image, iteratively reject values beyond +-PNG_STRETCH_SIGMA (up to
+# PNG_STRETCH_MAXITERS iterations), and map the range of the retained values
+# linearly onto 8-bit grey. "Central ~75%" is not defined further in the paper; here
+# it is the central box with PNG_STRETCH_CENTRAL_FRACTION of each side. Clipping is
+# about the median with the standard deviation (astropy sigma_clip).
+PNG_STRETCH_CENTRAL_FRACTION = 0.75
+PNG_STRETCH_SIGMA = 5.0
+PNG_STRETCH_MAXITERS = 5
+# A partial cutout can have (almost) no data in its central part: then all its finite
+# pixels are sampled instead, and the index says so (stretch_sample = "all").
+PNG_STRETCH_MIN_SAMPLES = 100
