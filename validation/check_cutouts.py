@@ -13,8 +13,9 @@ What is checked:
 * the cutout box: minimum side, ellipse and motion extent, clipping at the edge
   (NaN pixels, alpha 0), and the skip of oversized boxes;
 * that an ellipse spanning two abutting images of one night gives one cutout in
-  each and a mosaic of both, with sources at their sky positions; that a repeated
-  exposure of the same field is not mosaicked; the night label;
+  each and a mosaic of both, with sources at their sky positions and each image's
+  sky removed; that repeated exposures of one field (also offset by 45 px, with
+  only slivers on the grid) are not mosaicked; the night label;
 * the WCS of the written FITS cutout (TPV) against the image's, offset by the origin;
 * the stretch limits against an independent implementation of Sect. 2.4.
 """
@@ -58,10 +59,10 @@ def small_header(crval=None, shift_hours=0.0):
     return header
 
 
-def write_image(path, header, sources, seed):
+def write_image(path, header, sources, seed, sky=SKY):
     """Noise image with Gaussian point sources at the given sky positions."""
     rng = np.random.default_rng(seed)
-    data = rng.normal(SKY, NOISE, size=(NY, NX))
+    data = rng.normal(sky, NOISE, size=(NY, NX))
     wcs = WCS(header)
     yy, xx = np.mgrid[0:NY, 0:NX]
     sigma = FWHM_PX / 2.3548
@@ -199,6 +200,11 @@ def run(tmp_path_factory):
     edge = wcs_a.pixel_to_world(NX - 1 + NX / 2, (NY - 1) / 2)
     header_b = small_header((edge.ra.deg, edge.dec.deg), shift_hours=0.5)   # same night
     header_a2 = small_header(shift_hours=1.0)   # the same field again, same night
+    # The same field again, pointed 45 px lower. On SLIVER's grid A has a 39-row strip
+    # and A3 an 84-row one: they share 46% of A3's part of the grid, which a test on
+    # the grid alone would take for two fields; their whole footprints share 97%.
+    shifted = wcs_a.pixel_to_world((NX - 1) / 2, (NY - 1) / 2 - 45)
+    header_a3 = small_header((shifted.ra.deg, shifted.dec.deg), shift_hours=1.5)
 
     centre = wcs_a.pixel_to_world(700.0, 650.0)
     north = centre.directional_offset_by(0 * u.deg, 30 * u.arcsec)
@@ -211,8 +217,9 @@ def run(tmp_path_factory):
     in_b = boundary.directional_offset_by(90 * u.deg, 100 * 0.5563 * u.arcsec)
 
     write_image(images / "imgA.fits", header_a, [centre, north, east, near_edge, in_a], seed=10)
-    write_image(images / "imgB.fits", header_b, [in_b], seed=11)
+    write_image(images / "imgB.fits", header_b, [in_b], seed=11, sky=SKY + 500.0)  # brighter sky
     write_image(images / "imgA2.fits", header_a2, [], seed=12)
+    write_image(images / "imgA3.fits", header_a3, [], seed=13)
 
     rows_a = [
         row("CENTRE", centre, centre, 1.0, 0.5, 0.0),
@@ -223,11 +230,16 @@ def run(tmp_path_factory):
         row("SPLIT", boundary, boundary, 200 * scale, 20 * scale, 90.0, p_pos=0.6, p_det=0.4),
     ]
     rows_a.append(row("REVISIT", centre, centre, 1.0, 0.5, 0.0))
+    # An ellipse below image A whose tip just reaches A and A3 (thin slivers on the grid).
+    sliver = wcs_a.pixel_to_world(700.0, -400.0)
+    rows_a.append(row("SLIVER", sliver, sliver, 420 * scale, 5.0, 0.0, p_pos=0.01, p_det=0.001))
+    rows_a3 = [row("SLIVER", sliver, sliver, 420 * scale, 5.0, 0.0, p_pos=0.01, p_det=0.001)]
     rows_b = [row("SPLIT", boundary, boundary, 200 * scale, 20 * scale, 90.0, p_pos=0.3, p_det=0.2)]
     rows_a2 = [row("REVISIT", centre, centre, 1.0, 0.5, 0.0)]
     write_table(tables / "imgA_results.csv", rows_a)
     write_table(tables / "imgB_results.csv", rows_b)
     write_table(tables / "imgA2_results.csv", rows_a2)
+    write_table(tables / "imgA3_results.csv", rows_a3)
     out = root / "out"
     # The synthetic images are 1501 px wide, so a clipped box never reaches the
     # T80Cam setting (3000 px); lower it for this run.
@@ -238,6 +250,7 @@ def run(tmp_path_factory):
     finally:
         cutouts.CUTOUT_MAX_SIDE_PX = saved
     return {"index": index.set_index(["Name", "image"]), "mosaics": mosaics, "skipped": skipped,
+            "tables": tables, "images": images,
             "out": out, "wcs_a": wcs_a, "header_a": header_a, "centre": centre,
             "in_a": in_a, "in_b": in_b}
 
@@ -340,7 +353,7 @@ def test_index_and_run_info(run):
     out = run["out"]
     assert (out / "run_info.json").is_file()
     index = pd.read_csv(out / "cutouts_index.csv")
-    assert len(index) == 8   # CENTRE, EDGE, MOVER, LONG, SPLIT x 2, REVISIT x 2 (HUGE skipped)
+    assert len(index) == 10  # CENTRE, EDGE, MOVER, LONG, SPLIT x 2, REVISIT x 2, SLIVER x 2 (HUGE skipped)
     mosaics = pd.read_csv(out / "mosaics_index.csv")
     for table in (index, mosaics):
         for column in ("fits", "png", "annotated_png"):
@@ -355,11 +368,25 @@ def test_night_label():
 
 
 def test_mosaic_layers():
-    a = np.zeros((10, 10), bool); a[:, :5] = True          # left half
-    b = np.zeros((10, 10), bool); b[:, 4:] = True          # right half, 1 column shared
-    a2 = a.copy()                                          # the left half again
-    assert cutouts.mosaic_layers([a, b, a2], 0.5) == [[0, 1], [2]]
-    assert cutouts.mosaic_layers([a, np.zeros((10, 10), bool), b], 0.5) == [[0, 2]]
+    # images 0 (field A), 1 (field B), 2 (field A again), 3 (field B again)
+    same = [[False, False, True, False], [False, False, False, True],
+            [True, False, False, False], [False, True, False, False]]
+    assert cutouts.mosaic_layers(same, [True] * 4) == [[0, 1], [2, 3]]
+    assert cutouts.mosaic_layers(same, [True, False, True, True]) == [[0, 3], [2]]
+
+
+def test_footprint_overlap(run):
+    images = {p.image.name: p.image for p in cutouts.read_pairs(
+        cutouts.read_result_tables(run["tables"], 0.0, None),
+        cutouts.image_files_by_prefix(run["images"]))}
+    a, a3, b = images["imgA.fits"], images["imgA3.fits"], images["imgB.fits"]
+    assert cutouts.footprint_overlap(a3, a) > 0.95          # 45 px offset of a 1401 px field
+    assert cutouts.footprint_overlap(b, a) < 0.05           # abutting field
+
+
+def test_no_mosaic_for_sliver_of_one_field(run):
+    assert "SLIVER" not in set(run["mosaics"]["Name"])
+    assert ("SLIVER", "imgA.fits") in run["index"].index and ("SLIVER", "imgA3.fits") in run["index"].index
 
 
 def test_mosaic_of_two_images(run):
@@ -376,6 +403,10 @@ def test_mosaic_of_two_images(run):
         assert hdul[0].header["IMAGE1"] == "imgA.fits" and hdul[0].header["IMAGE2"] == "imgB.fits"
     assert set(np.unique(source)) <= {-1, 0, 1} and (source == 0).any() and (source == 1).any()
     assert ((source == -1) == np.isnan(data)).all()
+    # Each image's sky was removed: no step between the two (image B has +500 ADU of sky).
+    skies = [float(v) for v in entry["sky"].split(";")]
+    assert abs(skies[0] - SKY) < 3 and abs(skies[1] - (SKY + 500)) < 3
+    assert abs(np.median(data[source == 0])) < 3 and abs(np.median(data[source == 1])) < 3
     # Sources from both images appear at their sky positions (within 1 px).
     for coord, image_index in ((run["in_a"], 0), (run["in_b"], 1)):
         x, y = wcs.world_to_pixel(coord)

@@ -702,12 +702,21 @@ to hold all the swept ellipses; each image is resampled onto it by bilinear
 interpolation (as Rubin's reprojection; `scipy.ndimage.map_coordinates`), and
 where images overlap the earliest exposure is shown (different epochs are not
 averaged). The FITS `SOURCE` extension gives the source image of each pixel.
-An image that shares more than `MOSAIC_MAX_SHARED_FRACTION` (0.5) of its
-covered area with the images already in a mosaic is a repeated exposure of the
-same field, not a neighbouring field: it starts another mosaic of that night.
-A mosaic of a single image is not made (its 1:1 cutout exists). Resampling
-correlates the noise of neighbouring pixels, so the mosaics' stretch levels
-are narrower than those of the single cutouts.
+Two images whose whole footprints share more than `MOSAIC_MAX_SHARED_FRACTION`
+(0.5) of either one are the same field (a repeated exposure, possibly with a
+small pointing offset), not neighbouring fields, and never go into the same
+mosaic; the test uses the whole footprints because only thin slivers of an
+image may fall on the grid. A mosaic of a single image is not made (its 1:1
+cutout exists). J-VAR repeats a field several times a night, so most
+object-nights give no mosaic; the log prints each candidate night and the
+number of mosaics made. Before stitching, each image's sky is subtracted
+(`MOSAIC_BACKGROUND = "sky"`: the 3σ-clipped median of its pixels on the grid,
+or of the whole image when fewer than `MOSAIC_SKY_MIN_PIXELS` fall there;
+recorded as `SKYn` in the FITS header and `sky` in the index), so images with
+different sky levels (twilight, 10 s and 40 s exposures) join without a step.
+Fluxes are not put on a common photometric scale. Resampling correlates the
+noise of neighbouring pixels, so the mosaics' stretch levels are narrower than
+those of the single cutouts.
 
 **Orientation of single cutouts.** No resampling: the native pixels are
 mirrored and/or turned by multiples of 90°, the combination that brings North
@@ -727,7 +736,7 @@ pixels are transparent (alpha 0). When the central box holds fewer than
 `PNG_STRETCH_MIN_SAMPLES` finite pixels (a cutout mostly off the image), all
 finite pixels are sampled (`stretch_sample = all` in the index).
 
-**Annotated PNG.** The same pixels with a compass. `--draw-ellipse` adds the 3σ
+**Annotated PNG.** The same pixels with a compass and, outside the image, the legend. `--draw-ellipse` adds the 3σ
 ellipses at the start (solid) and end (dashed) of the exposure; on mosaics,
 each image's ellipses at its own epoch, in its own colour, with its footprint.
 `--draw-nominal` marks the ephemeris positions at start and end with ticks that

@@ -85,7 +85,11 @@ from .config import (
     CUTOUT_PADDING_ARCSEC,
     DATE_OBS,
     ELLIPSE_NSIGMA,
+    MOSAIC_BACKGROUND,
     MOSAIC_MAX_SHARED_FRACTION,
+    MOSAIC_SKY_MAXITERS,
+    MOSAIC_SKY_MIN_PIXELS,
+    MOSAIC_SKY_SIGMA,
     OBSCODES_JSON,
     OBSERVATORY_FALLBACK,
     PNG_STRETCH_CENTRAL_FRACTION,
@@ -407,9 +411,10 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
     ax.set_ylabel("display row [px]")
     ax.set_title(title, fontsize=8)
     if ax.get_legend_handles_labels()[0]:
-        ax.legend(loc="lower left", fontsize=7, framealpha=0.7)
+        # Outside the image, so that it does not cover the data.
+        ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=7, framealpha=0.9)
     fig.tight_layout()
-    fig.savefig(path, dpi=150)
+    fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -763,26 +768,64 @@ def resample_bilinear(data, x, y, inside):
     return out
 
 
-def mosaic_layers(images_inside, max_shared_fraction):
-    """Split one night's images (in time order) into mosaics: an image joins the
-    first mosaic with which it shares at most max_shared_fraction of its covered
-    area; otherwise it starts a new one (a repeated exposure of the same field).
+def footprint_overlap(image, other, n_side=41):
+    """Fraction of the whole footprint of `image` that lies on `other`, from an
+    n_side x n_side grid of points over `image` mapped through both WCSs. Points
+    whose position in `other` cannot be computed (far outside it: NaN) count as
+    outside."""
+    xs = np.linspace(0.0, image.nx - 1.0, n_side)
+    ys = np.linspace(0.0, image.ny - 1.0, n_side)
+    xx, yy = np.meshgrid(xs, ys)
+    x, y = other.wcs.world_to_pixel(image.wcs.pixel_to_world(xx.ravel(), yy.ravel()))
+    with np.errstate(invalid="ignore"):
+        inside = (x >= -0.5) & (x <= other.nx - 0.5) & (y >= -0.5) & (y <= other.ny - 0.5)
+    return float(inside.mean())
 
-    images_inside: list of boolean masks on the grid. Returns lists of indices."""
-    layers, layer_masks = [], []
-    for k, inside in enumerate(images_inside):
-        n_inside = int(inside.sum())
-        if n_inside == 0:
-            continue   # the grid clipping left none of this image
-        for members, covered in zip(layers, layer_masks):
-            if (inside & covered).sum() <= max_shared_fraction * n_inside:
+
+def mosaic_layers(same_field, covers_grid):
+    """Split one night's images (in time order) into mosaics: an image joins the
+    first mosaic that holds no image of the same field; otherwise it starts a new
+    one (a repeated exposure of a field). Images with no pixel on the grid are
+    left out.
+
+    same_field: boolean matrix [k, j]; covers_grid: booleans. Returns lists of indices."""
+    layers = []
+    for k in range(len(covers_grid)):
+        if not covers_grid[k]:
+            continue
+        for members in layers:
+            if not any(same_field[k][j] for j in members):
                 members.append(k)
-                covered |= inside
                 break
         else:
             layers.append([k])
-            layer_masks.append(inside.copy())
     return layers
+
+
+def mosaic_sky(values, data, method):
+    """Sky level removed from one image before it is stitched into a mosaic.
+
+    method "none": 0. method "sky": sigma-clipped median (MOSAIC_SKY_SIGMA,
+    MOSAIC_SKY_MAXITERS) of the image's resampled pixels on the mosaic grid, the
+    local sky; when fewer than MOSAIC_SKY_MIN_PIXELS of them are finite (a thin
+    sliver of the image), of a regular subsample of the whole image instead.
+    Returns (sky, where it was measured)."""
+    if method == "none":
+        return 0.0, "none"
+    if method != "sky":
+        raise ValueError(f"unknown MOSAIC_BACKGROUND {method!r} (expected 'none' or 'sky')")
+    local = values[np.isfinite(values)]
+    if local.size >= MOSAIC_SKY_MIN_PIXELS:
+        sample, where = local, "mosaic area"
+    else:
+        step = max(1, int(np.sqrt(data.size / 1e6)))   # ~1e6 pixels of the whole image
+        whole = data[::step, ::step]
+        sample, where = whole[np.isfinite(whole)], "whole image"
+    if sample.size < MOSAIC_SKY_MIN_PIXELS:
+        raise UnusableCutout(f"only {sample.size} finite pixels to measure the sky")
+    kept = sigma_clip(sample, sigma=MOSAIC_SKY_SIGMA, maxiters=MOSAIC_SKY_MAXITERS,
+                      cenfunc="median", stdfunc="std", masked=False, axis=None)
+    return float(np.median(kept)), where
 
 
 def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal):
@@ -796,15 +839,29 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal):
         return [], [{**base, "width [px]": shape[1], "height [px]": shape[0],
                      "reason": f"mosaic wider than CUTOUT_MAX_SIDE_PX = {CUTOUT_MAX_SIDE_PX}"}]
     positions = [grid_in_image(grid_wcs, shape, p.image) for p in pairs]
-    layers = [layer for layer in mosaic_layers([inside for _, _, inside in positions],
-                                               MOSAIC_MAX_SHARED_FRACTION) if len(layer) > 1]
+    # Same field: whole footprints (not only the parts on the grid, which can be
+    # thin slivers) share more than MOSAIC_MAX_SHARED_FRACTION of either image.
+    n = len(pairs)
+    same_field = [[False] * n for _ in range(n)]
+    for k in range(n):
+        for j in range(k):
+            shared = max(footprint_overlap(pairs[k].image, pairs[j].image),
+                         footprint_overlap(pairs[j].image, pairs[k].image))
+            same_field[k][j] = same_field[j][k] = shared > MOSAIC_MAX_SHARED_FRACTION
+    layers = [layer for layer in mosaic_layers(same_field, [bool(inside.any()) for _, _, inside in positions])
+              if len(layer) > 1]
     index_rows, skipped_rows = [], []
     for n_layer, layer in enumerate(layers, start=1):
         mosaic = np.full(shape, np.nan)
         source = np.full(shape, -1, dtype=np.int16)    # which image each pixel comes from
+        skies = []
         for k in layer:   # time order: the earliest exposure fills a pixel first
             x, y, inside = positions[k]
-            values = resample_bilinear(cache.get(pairs[k].image), x, y, inside)
+            data = cache.get(pairs[k].image)
+            values = resample_bilinear(data, x, y, inside)
+            sky, sky_source = mosaic_sky(values, data, MOSAIC_BACKGROUND)
+            skies.append((sky, sky_source))
+            values = values - sky
             fill = np.isnan(mosaic) & np.isfinite(values)
             mosaic[fill] = values[fill]
             source[fill] = layer.index(k)
@@ -828,6 +885,9 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal):
         record = {**base, "mosaic": n_layer, "images": ";".join(p.image.name for p in members),
                   "start_utc": ";".join(p.image.start.utc.isot for p in members),
                   "P_pos": ";".join(f"{p.p_pos:.6g}" for p in members),
+                  "background": MOSAIC_BACKGROUND,
+                  "sky": ";".join(f"{sky:.6g}" for sky, _ in skies),
+                  "sky_from": ";".join(source for _, source in skies),
                   "width [px]": shape[1], "height [px]": shape[0]}
         try:
             rendering = render(stem, mosaic, grid_wcs, overlays, title, {
@@ -844,8 +904,10 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal):
             "OVERLAP": ("earliest", "image shown where images overlap"),
             "JPODVER": (__version__, "j-pod version"),
         }
+        cards["BACKGRND"] = (MOSAIC_BACKGROUND, "per-image background removed before stitching")
         for j, p in enumerate(members, start=1):
             cards[f"IMAGE{j}"] = (p.image.name, f"source image {j} (SOURCE = {j - 1})")
+            cards[f"SKY{j}"] = (skies[j - 1][0], f"sky subtracted from image {j} ({skies[j - 1][1]})")
             cards[f"TBEG{j}"] = (p.image.start.utc.isot, f"exposure start of image {j} (UTC)")
             cards[f"P_POS{j}"] = (p.p_pos, f"j-pod P_pos in image {j}")
         fits_path = stem.with_name(stem.name + ".fits")
@@ -876,6 +938,10 @@ def settings():
         "CUTOUT_MAX_OUTSIDE_PX": CUTOUT_MAX_OUTSIDE_PX,
         "CUTOUT_MAX_SIDE_PX": CUTOUT_MAX_SIDE_PX,
         "MOSAIC_MAX_SHARED_FRACTION": MOSAIC_MAX_SHARED_FRACTION,
+        "MOSAIC_BACKGROUND": MOSAIC_BACKGROUND,
+        "MOSAIC_SKY_SIGMA": MOSAIC_SKY_SIGMA,
+        "MOSAIC_SKY_MAXITERS": MOSAIC_SKY_MAXITERS,
+        "MOSAIC_SKY_MIN_PIXELS": MOSAIC_SKY_MIN_PIXELS,
         "ELLIPSE_NSIGMA": ELLIPSE_NSIGMA,
         "PNG_STRETCH_CENTRAL_FRACTION": PNG_STRETCH_CENTRAL_FRACTION,
         "PNG_STRETCH_SIGMA": PNG_STRETCH_SIGMA,
@@ -930,8 +996,10 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
     groups = {key: group for key, group in groups.items() if len(group) > 1}
     mosaic_rows = []
     for (name, night), group in sorted(groups.items(), key=lambda item: (item[0][1], item[0][0])):
-        print(f"Mosaic: {name}, night {night}, {len(group)} images")
+        print(f"Mosaic candidates: {name}, night {night}, {len(group)} images")
         made, skipped = night_mosaics(group, cache, out_dir, draw_ellipse, draw_nominal)
+        print(f"  -> {len(made)} mosaics" + ("" if made else
+              " (the images are repeated exposures of one field: each keeps its own cutout)"))
         mosaic_rows += made
         skipped_rows += skipped
 

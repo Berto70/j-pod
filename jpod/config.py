@@ -175,13 +175,21 @@ CUTOUT_MAX_SIDE_PX = 3000
 # made j-pod list the pair are combined, as Rubin mosaics the detectors of one
 # visit: each image is resampled (bilinear, as arXiv:2609.30361 Sect. 2.4) onto a
 # common north-up, east-left TAN grid at the images' pixel scale. Where images
-# overlap, the earliest exposure is shown (no averaging of different epochs). An
-# image sharing more than MOSAIC_MAX_SHARED_FRACTION of its covered area with the
-# images already in a mosaic (a repeated exposure of the same field, not a
-# neighbouring field) starts another mosaic of the same night instead. Every
-# image keeps its own 1:1 cutout as well. The night is the local-mean-time date at
-# the observatory, changing at local noon.
+# overlap, the earliest exposure is shown (no averaging of different epochs). Two
+# images whose whole footprints share more than MOSAIC_MAX_SHARED_FRACTION of
+# either one are the same field (a repeated exposure, not a neighbouring field):
+# they never go into the same mosaic. Every image keeps its own 1:1 cutout as well.
+# The night is the local-mean-time date at the observatory, changing at local noon.
 MOSAIC_MAX_SHARED_FRACTION = 0.5
+# Background removed from each image before stitching, so that images with
+# different sky (twilight, exposure time) join without a step: "sky" subtracts the
+# sigma-clipped median of the image's pixels on the mosaic grid (of the whole
+# image when fewer than MOSAIC_SKY_MIN_PIXELS fall there); "none" keeps raw values.
+# Fluxes are not put on a common scale. Single-image cutouts are never changed.
+MOSAIC_BACKGROUND = "sky"
+MOSAIC_SKY_SIGMA = 3.0
+MOSAIC_SKY_MAXITERS = 5
+MOSAIC_SKY_MIN_PIXELS = 10000
 # Header cards of the source image copied into each FITS cutout (when present).
 CUTOUT_HEADER_CARDS = (
     "FILTER", "EXPTIME", "TEXPTIME", "DATE-OBS", "BUNIT", "GAIN", "SATURATE",
