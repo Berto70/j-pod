@@ -402,7 +402,7 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
                 ax.annotate("", xy=(ax1, ay1), xytext=(ax0, ay0),
                             arrowprops=dict(arrowstyle="-|>", color=colour, lw=1.0, shrinkA=0, shrinkB=0))
                 ax.plot([], [], color=colour, lw=1.0, marker=">", markersize=4,
-                        label=f"{prefix}{motion_text} (arrow)")
+                        label=f"{prefix}{motion_text}")
             else:
                 ax.plot([], [], " ", label=f"{prefix}{motion_text}")
         else:
