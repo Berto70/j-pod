@@ -574,7 +574,7 @@ def render(base, data, wcs, overlays, title, png_text, types, annotated_note="")
         record["annotated_png"] = base.with_name(base.name + "_annotated.png")
         compass = {"N": _unit_pixel_vector(wcs, xc, yc, 0.0), "E": _unit_pixel_vector(wcs, xc, yc, 90.0)}
         pixel_scale = float(np.mean(proj_plane_pixel_scales(wcs.celestial)) * 3600.0)
-        note = f"   {annotated_note}" if annotated_note else ""
+        note = f"\n{annotated_note}" if annotated_note else ""
         write_annotated_png(record["annotated_png"], grey, alpha, overlays, flip_x, n_rot, compass,
                             title + note, pixel_scale)
     if "plot" in types:
@@ -788,12 +788,13 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types):
     overlays = pair_overlays(pair, lambda x, y: (np.asarray(x) - ix0, np.asarray(y) - iy0),
                              OVERLAY_COLOURS[0], "", draw_ellipse, draw_nominal)
     title = (f"{pair.name}   {image.name}\nV = {pair.v:.2f}   "
-             f"P_pos = {pair.p_pos:.3g}   P_mag = {pair.p_mag}    P_det = {pair.p_det:.3g}   "
-             f"{ELLIPSE_NSIGMA:g}σ ellipse {pair.smaa:.1f}\" x {pair.smia:.1f}\"")
+             f"P_pos = {pair.p_pos:.3g}   P_mag = {pair.p_mag:.3g}   P_det = {pair.p_det:.3g}")
+    # The ellipse size goes on the annotated PNG only (the plot PNG has no ellipse).
+    note = f"{ELLIPSE_NSIGMA:g}σ ellipse {pair.smaa:.1f}\" x {pair.smia:.1f}\""
     try:
         rendering = render(stem, cutout.data, cutout.wcs, overlays, title, {
             "Object": pair.name, "Source image": image.name,
-            "Exposure start (UTC)": image.start.utc.isot}, types)
+            "Exposure start (UTC)": image.start.utc.isot}, types, annotated_note=note)
     except UnusableCutout as error:
         return None, {**base, "width [px]": width, "height [px]": height, "reason": str(error)}
 
@@ -1024,13 +1025,22 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types):
             fx, fy = to_grid(*_image_border(p.image))
             overlays.append({"kind": "footprint", "x": fx, "y": fy, "colour": colours[0],
                              "label": f"{j + 1}: {p.image.name}"})
-        title = (f"{name}   night {night}   mosaic {n_layer} of {len(layers)}: {len(members)} images, "
-                 f"resampled (bilinear)\nsum of P_pos = {sum(p.p_pos for p in members):.3g}")
+        # One line per image, numbered as in the legend. The P_pos of different
+        # exposures are not summed: they refer to different epochs (and fields), so
+        # their sum is the expected number of these exposures holding the object,
+        # not a probability.
+        title = "\n".join(
+            [f"{name}   night {night}   mosaic {n_layer} of {len(layers)}: {len(members)} images, "
+             "resampled (bilinear)"]
+            + [f"{j + 1}: {p.image.start.utc.isot[11:19]} UTC   P_pos = {p.p_pos:.3g}   "
+               f"P_mag = {p.p_mag:.3g}   P_det = {p.p_det:.3g}" for j, p in enumerate(members)])
         # Only the annotated PNG has overlays, and only with --draw-ellipse.
         note = f"{ELLIPSE_NSIGMA:g}σ ellipses drawn at each image's own epoch" if draw_ellipse else ""
         record = {**base, "mosaic": n_layer, "images": ";".join(p.image.name for p in members),
                   "start_utc": ";".join(p.image.start.utc.isot for p in members),
                   "P_pos": ";".join(f"{p.p_pos:.6g}" for p in members),
+                  "P_mag": ";".join(f"{p.p_mag:.6g}" for p in members),
+                  "P_det": ";".join(f"{p.p_det:.6g}" for p in members),
                   "background": MOSAIC_BACKGROUND,
                   "sky": ";".join(f"{sky:.6g}" for sky, _ in skies),
                   "sky_from": ";".join(source for _, source in skies),
@@ -1057,6 +1067,8 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types):
             cards[f"SKY{j}"] = (skies[j - 1][0], f"sky subtracted from image {j} ({skies[j - 1][1]})")
             cards[f"TBEG{j}"] = (p.image.start.utc.isot, f"exposure start of image {j} (UTC)")
             cards[f"P_POS{j}"] = (p.p_pos, f"j-pod P_pos in image {j}")
+            cards[f"P_MAG{j}"] = (p.p_mag, f"j-pod P_mag in image {j}")
+            cards[f"P_DET{j}"] = (p.p_det, f"j-pod P_det in image {j}")
         fits_path = stem.with_name(stem.name + ".fits") if "fits" in types else None
         if fits_path is not None:
             source_hdu = fits.ImageHDU(data=source, name="SOURCE")
@@ -1103,7 +1115,7 @@ def settings():
     }
 
 
-SKIPPED_COLUMNS = ["Name", "image", "night", "images", "P_pos", "P_det", "SMAA_3sigma [arcsec]",
+SKIPPED_COLUMNS = ["Name", "image", "night", "images", "P_pos", "P_mag", "P_det", "SMAA_3sigma [arcsec]",
                    "width [px]", "height [px]", "reason"]
 
 

@@ -751,6 +751,13 @@ cutouts; on mosaics each image has its own pair (`OVERLAY_COLOURS`:
 orange/green, magenta/cyan, gold/purple, red/blue, brown/teal), with its
 footprint in the ellipse colour.
 
+**Titles.** Single cutouts: object, image, V, P_pos, P_mag, P_det (the annotated
+PNG adds the 3σ ellipse size). Mosaics: one line per image, numbered as in the
+legend, with its exposure start, P_pos, P_mag and P_det. The P_pos of the images
+of a mosaic are not summed: they refer to different exposures (epochs and
+fields), so their sum is the expected number of those exposures that hold the
+object, not a probability, and it can exceed 1.
+
 **Plot PNG** (`_plot.png`). The same pixels and title on RA/Dec axes (ICRS,
 decimal degrees), with no ellipse, ephemeris marks, legend or compass. The
 axes come from the cutout's WCS carried through the display mirror/turns
@@ -762,7 +769,7 @@ the tick labels are exact even with the ~0.5° residual rotation.
 any combination of `png`, `annotated`, `plot` and `fits` (default: all four); the
 index columns of files not written are empty. Always written:
 `cutouts_index.csv` and `mosaics_index.csv` (one row per cutout or mosaic: box,
-covered fraction, orientation, stretch levels, P_pos, file paths);
+covered fraction, orientation, stretch levels, P_pos, P_mag, P_det (per image, `;`-separated, on mosaics), file paths);
 `cutouts_skipped.csv`; `run_info.json` (settings, versions, command). The
 checks on synthetic images are in `validation/check_cutouts.py`
 (`python -m pytest validation/check_cutouts.py`).

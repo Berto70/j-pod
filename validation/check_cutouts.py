@@ -83,6 +83,7 @@ def write_table(path, rows):
                        ("V", u.mag)):
         table[name] = [r[name] for r in rows] * unit
     table["P_pos"] = [r["P_pos"] for r in rows]
+    table["P_mag"] = [r["P_det"] / r["P_pos"] for r in rows]     # P_det = P_pos * P_mag
     table["P_det"] = [r["P_det"] for r in rows]
     save_table_csv(table, str(path.parent), path.name, table.colnames)
 
