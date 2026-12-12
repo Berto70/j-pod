@@ -97,6 +97,7 @@ from .config import (
     MOSAIC_SKY_MAXITERS,
     MOSAIC_SKY_MIN_PIXELS,
     MOSAIC_SKY_SIGMA,
+    MOTION_ARROW_MIN_PX,
     OBSCODES_JSON,
     OBSERVATORY_FALLBACK,
     PNG_STRETCH_CENTRAL_FRACTION,
@@ -391,12 +392,19 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
                         label=f"{label}, {part}" if label else None, alpha=1.0 if sign > 0 else 0.6)
                 ax.plot([px, px], [py + sign * gap, py + sign * (gap + tick)], color=colour, lw=1.4,
                         alpha=1.0 if sign > 0 else 0.6)
-            motion = np.hypot(ex - sx, ey - sy)
-            if motion > 0:
-                # Predicted motion, drawn beside the trail (offset by 2 gaps) so as not to cover it.
-                ox, oy = -(ey - sy) / motion * 2 * gap, (ex - sx) / motion * 2 * gap
-                ax.annotate("", xy=(ex + ox, ey + oy), xytext=(sx + ox, sy + oy),
+            motion = float(np.hypot(ex - sx, ey - sy))          # [display px]
+            motion_text = f"motion {motion * pixel_scale:.1f}\""
+            prefix = f"{label}, " if label else ""
+            arrow = motion_arrow(sx, sy, ex, ey, gap, tick, MOTION_ARROW_MIN_PX)
+            if arrow is not None:
+                (ax0, ay0), (ax1, ay1) = arrow
+                ax.annotate("", xy=(ax1, ay1), xytext=(ax0, ay0),
                             arrowprops=dict(arrowstyle="-|>", color=colour, lw=1.0, shrinkA=0, shrinkB=0))
+                ax.plot([], [], color=colour, lw=1.0, marker=">", markersize=4,
+                        label=f"{prefix}{motion_text} (arrow)")
+            else:
+                ax.plot([], [], " ", label=f"{prefix}{motion_text} "
+                        f"(< {MOTION_ARROW_MIN_PX:g} px: no arrow)")
         else:
             raise ValueError(f"unknown overlay kind {kind!r}")
 
@@ -412,6 +420,21 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
     ax.add_artist(_compass_box(ax, compass, flip_x, n_rot))
     fig.savefig(path, dpi=300, bbox_inches="tight", facecolor="white")
     plt.close(fig)
+
+
+def motion_arrow(sx, sy, ex, ey, gap, tick, min_length):
+    """Tail and head (display px) of the motion arrow from start (sx, sy) to end
+    (ex, ey), or None when the motion is shorter than min_length px.
+
+    The arrow is parallel to the trail and as long, offset sideways by
+    2 gap + tick: the reticle ticks reach gap + tick from each position, so the
+    arrow keeps one more gap clear of both the trail and the ticks."""
+    motion = np.hypot(ex - sx, ey - sy)
+    if motion < min_length:
+        return None
+    offset = 2 * gap + tick
+    ox, oy = -(ey - sy) / motion * offset, (ex - sx) / motion * offset
+    return (sx + ox, sy + oy), (ex + ox, ey + oy)
 
 
 def _figure_size(height, width, long_side=8.0):
@@ -1072,6 +1095,7 @@ def settings():
         "PNG_STRETCH_SIGMA": PNG_STRETCH_SIGMA,
         "PNG_STRETCH_MAXITERS": PNG_STRETCH_MAXITERS,
         "PNG_STRETCH_MIN_SAMPLES": PNG_STRETCH_MIN_SAMPLES,
+        "MOTION_ARROW_MIN_PX": MOTION_ARROW_MIN_PX,
         "DATE_OBS": str(DATE_OBS),
         "TIME_REFERENCE": str(TIME_REFERENCE),
     }

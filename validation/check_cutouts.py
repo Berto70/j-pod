@@ -464,6 +464,23 @@ def test_type_selection(run, tmp_path):
                     types=["jpg"])
 
 
+@pytest.mark.parametrize("angle_deg", [0.0, 37.0, 90.0, 200.0, 271.0])
+def test_motion_arrow_clear_of_reticle(angle_deg):
+    """The arrow is parallel to the trail, as long, and farther from the trail
+    than the reticle ticks reach (gap + tick); none below the threshold."""
+    gap, tick = 9.0, 18.0
+    sx, sy = 300.0, 300.0
+    for length in (10.5, 40.0, 200.0):     # threshold 10 px
+        ex = sx + length * np.cos(np.radians(angle_deg))
+        ey = sy + length * np.sin(np.radians(angle_deg))
+        (ax0, ay0), (ax1, ay1) = cutouts.motion_arrow(sx, sy, ex, ey, gap, tick, 10.0)
+        assert np.isclose(np.hypot(ax1 - ax0, ay1 - ay0), length)
+        assert np.isclose((ax1 - ax0) * (ey - sy) - (ay1 - ay0) * (ex - sx), 0.0, atol=1e-9)
+        distance = abs((ax0 - sx) * (ey - sy) - (ay0 - sy) * (ex - sx)) / length
+        assert distance > gap + tick
+    assert cutouts.motion_arrow(sx, sy, sx + 9.99, sy, gap, tick, 10.0) is None
+
+
 def test_annotated_png_without_overlays(tmp_path):
     grey = np.zeros((50, 60), np.uint8)
     alpha = np.full((50, 60), 255, np.uint8)

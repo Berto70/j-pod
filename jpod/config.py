@@ -208,3 +208,8 @@ PNG_STRETCH_MAXITERS = 5
 # A partial cutout can have (almost) no data in its central part: then all its finite
 # pixels are sampled instead, and the index says so (stretch_sample = "all").
 PNG_STRETCH_MIN_SAMPLES = 100
+# Annotated PNG: the predicted motion during the exposure (start -> end ephemeris
+# position) is drawn as an arrow only when it is at least MOTION_ARROW_MIN_PX
+# cutout/mosaic pixels long (10 px = 5.6" on T80Cam); shorter motions would give
+# an arrow that is mostly its head. The legend gives the motion in arcsec either way.
+MOTION_ARROW_MIN_PX = 10.0

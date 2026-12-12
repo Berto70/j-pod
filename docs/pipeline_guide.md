@@ -742,7 +742,10 @@ keep their length whatever the cutout's aspect ratio) and, outside the image at
 upper right, the legend. `--draw-ellipse` adds the 3σ ellipses at the start
 (solid) and end (dashed) of the exposure; `--draw-nominal` marks the ephemeris
 positions at start and end with ticks that leave the position itself clear, and
-the predicted motion as an arrow beside the trail. Ellipse and ephemeris have
+the predicted motion during the exposure as an arrow parallel to the trail,
+offset sideways beyond the reach of the ticks. The arrow is drawn only when the
+motion is at least `MOTION_ARROW_MIN_PX` (10 px, 5.6" on T80Cam); the legend
+gives the motion in arcsec in both cases. Ellipse and ephemeris have
 different colours: orange and green (`darkorange`, `limegreen`) on single
 cutouts; on mosaics each image has its own pair (`OVERLAY_COLOURS`:
 orange/green, magenta/cyan, gold/purple, red/blue, brown/teal), with its
