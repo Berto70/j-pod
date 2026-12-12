@@ -403,8 +403,7 @@ def write_annotated_png(path, grey, alpha, overlays, flip_x, n_rot, compass, tit
                 ax.plot([], [], color=colour, lw=1.0, marker=">", markersize=4,
                         label=f"{prefix}{motion_text} (arrow)")
             else:
-                ax.plot([], [], " ", label=f"{prefix}{motion_text} "
-                        f"(< {MOTION_ARROW_MIN_PX:g} px: no arrow)")
+                ax.plot([], [], " ", label=f"{prefix}{motion_text}")
         else:
             raise ValueError(f"unknown overlay kind {kind!r}")
 
