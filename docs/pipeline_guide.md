@@ -770,7 +770,18 @@ any combination of `png`, `annotated`, `plot` and `fits` (default: all four); th
 index columns of files not written are empty. Always written:
 `cutouts_index.csv` and `mosaics_index.csv` (one row per cutout or mosaic: box,
 covered fraction, orientation, stretch levels, P_pos, P_mag, P_det (per image, `;`-separated, on mosaics), file paths);
-`cutouts_skipped.csv`; `run_info.json` (settings, versions, command). The
+`cutouts_skipped.csv`; `run_info.json` (settings, versions, command).
+
+**Several runs in one folder.** `--out` may already hold earlier runs (for
+example, one object at a time during an analysis session). Each run has a
+`run_id` (its UTC start time, to the microsecond): its rows are appended to the
+three CSV files with a `run_id` column, after the rows of earlier runs, which
+are written back unchanged; `run_info.json` holds one node per run, keyed by
+`run_id`. A folder written before run ids (a single run in `run_info.json`, no
+`run_id` column) is converted: its rows get that run's id. An object-image pair
+or an object-night mosaic that is already in the folder (made or skipped) is
+refused before anything is written, so earlier files and rows are never
+overwritten; choose another `--out` to redo them. The
 checks on synthetic images are in `validation/check_cutouts.py`
 (`python -m pytest validation/check_cutouts.py`).
 

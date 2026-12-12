@@ -20,6 +20,7 @@ What is checked:
 * the stretch limits against an independent implementation of Sect. 2.4.
 """
 import importlib.util
+import json
 from pathlib import Path
 
 import astropy.units as u
@@ -480,6 +481,51 @@ def test_motion_arrow_clear_of_reticle(angle_deg):
         distance = abs((ax0 - sx) * (ey - sy) - (ay0 - sy) * (ex - sx)) / length
         assert distance > gap + tick
     assert cutouts.motion_arrow(sx, sy, sx + 9.99, sy, gap, tick, 10.0) is None
+
+
+def test_runs_append_to_one_folder(run, tmp_path):
+    """Runs sharing --out: index rows are appended with their run_id, each run is
+    a node of run_info.json, and a pair already cut there is refused untouched."""
+    out = tmp_path / "shared"
+    first, _, _ = cutouts.run(run["tables"], run["images"], out, 0.0, ["CENTRE"], False, False,
+                              types=["png"])
+    second, mosaics, _ = cutouts.run(run["tables"], run["images"], out, 0.0, ["SPLIT"], True, True,
+                                     types=["png"])
+    assert list(first["Name"]) == ["CENTRE"] and set(second["Name"]) == {"SPLIT"}
+    runs = json.loads((out / "run_info.json").read_text())
+    assert list(runs) == [first["run_id"].iloc[0], second["run_id"].iloc[0]]
+    assert [node["names"] for node in runs.values()] == [["CENTRE"], ["SPLIT"]]
+    index = pd.read_csv(out / "cutouts_index.csv")
+    assert list(index["Name"]) == ["CENTRE", "SPLIT", "SPLIT"]
+    assert list(index["run_id"]) == list(first["run_id"]) + list(second["run_id"])
+    assert len(pd.read_csv(out / "mosaics_index.csv")) == 1 == len(mosaics)
+
+    before = {name: (out / name).read_bytes()
+              for name in ("cutouts_index.csv", "mosaics_index.csv", "cutouts_skipped.csv", "run_info.json")}
+    with pytest.raises(ValueError, match="CENTRE in imgA.fits"):
+        cutouts.run(run["tables"], run["images"], out, 0.0, ["CENTRE", "MOVER"], False, False,
+                    types=["png"])
+    assert before == {name: (out / name).read_bytes() for name in before}
+
+
+def test_folder_from_before_run_ids(run, tmp_path):
+    """A folder written before run ids (one run node, no run_id column) is kept:
+    its rows get that run's id, and the new run is added beside it."""
+    out = tmp_path / "legacy"
+    cutouts.run(run["tables"], run["images"], out, 0.0, ["CENTRE"], False, False, types=["png"])
+    runs = json.loads((out / "run_info.json").read_text())
+    (old_id, node), = runs.items()
+    del node["run_id"]
+    (out / "run_info.json").write_text(json.dumps(node))
+    for name in ("cutouts_index.csv", "mosaics_index.csv", "cutouts_skipped.csv"):
+        table = pd.read_csv(out / name, dtype=str, keep_default_na=False)
+        table.drop(columns="run_id").to_csv(out / name, index=False)
+    new, _, _ = cutouts.run(run["tables"], run["images"], out, 0.0, ["MOVER"], False, False,
+                            types=["png"])
+    runs = json.loads((out / "run_info.json").read_text())
+    assert list(runs) == [old_id, new["run_id"].iloc[0]]
+    index = pd.read_csv(out / "cutouts_index.csv")
+    assert list(zip(index["Name"], index["run_id"])) == [("CENTRE", old_id), ("MOVER", new["run_id"].iloc[0])]
 
 
 def test_annotated_png_without_overlays(tmp_path):

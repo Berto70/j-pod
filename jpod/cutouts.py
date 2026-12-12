@@ -47,11 +47,18 @@ types, in --out (--type chooses any of png, annotated, plot, fits; default all):
                                   the source image of each pixel
 * cutouts_index.csv, mosaics_index.csv   one row per cutout / mosaic
 * cutouts_skipped.csv             cutouts and mosaics not made, with the reason
-* run_info.json                   settings, software versions, command line
+* run_info.json                   one node per run (key: run_id): settings,
+                                  software versions, command line
+
+Several runs can share one --out folder (e.g. one object at a time): each run
+appends its rows to the three CSV files, with its run_id, and adds its node to
+run_info.json. An object-image pair, or an object-night mosaic, already in the
+folder is refused before anything is written.
 """
 
 import argparse
 import json
+import os
 import platform
 import re
 import sys
@@ -1119,6 +1126,76 @@ SKIPPED_COLUMNS = ["Name", "image", "night", "images", "P_pos", "P_mag", "P_det"
                    "width [px]", "height [px]", "reason"]
 
 
+INDEX_FILES = {"cutouts": "cutouts_index.csv", "mosaics": "mosaics_index.csv",
+               "skipped": "cutouts_skipped.csv"}
+RUN_INFO_FILE = "run_info.json"
+
+
+def make_run_id(started):
+    """Run identifier: the UTC start time to the microsecond."""
+    return started.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def read_run_info(path):
+    """run_info.json as {run_id: run node}. A file from before run ids (a single
+    run node, with created_utc at the top level) becomes one node keyed by its
+    start time. Returns {} when there is no file."""
+    if not path.exists():
+        return {}
+    content = json.loads(path.read_text())
+    if not isinstance(content, dict):
+        raise ValueError(f"{path}: expected a JSON object, found {type(content).__name__}")
+    if "created_utc" in content:                       # single-run file, before run ids
+        return {make_run_id(datetime.fromisoformat(content["created_utc"])): content}
+    for run_id, node in content.items():
+        if not isinstance(node, dict) or "created_utc" not in node:
+            raise ValueError(f"{path}: node {run_id!r} is not a j-pod-cutouts run")
+    return content
+
+
+def read_index(path, legacy_run_id):
+    """An index CSV of earlier runs, every value as text (written back unchanged).
+    Rows from before run ids get legacy_run_id. Empty DataFrame when absent."""
+    if not path.exists():
+        return pd.DataFrame()
+    try:
+        table = pd.read_csv(path, dtype=str, keep_default_na=False)
+    except pd.errors.EmptyDataError:                   # an earlier run with no rows
+        return pd.DataFrame()
+    if "run_id" not in table.columns:
+        if legacy_run_id is None:
+            raise ValueError(f"{path} has rows without run_id, and run_info.json has no run "
+                             "to attribute them to")
+        table.insert(0, "run_id", legacy_run_id)
+    return table
+
+
+def _write_atomic(path, write):
+    """Write through a temporary file in the same folder, then rename it over
+    `path`, so that an interrupted run never leaves a half-written file."""
+    temporary = path.with_name(path.name + ".tmp")
+    write(temporary)
+    os.replace(temporary, path)
+
+
+def already_done(earlier, pairs, mosaic_nights):
+    """Pairs (Name, image) and mosaics (Name, night) of this run that earlier
+    runs in the same folder already made or skipped."""
+    done_pairs, done_nights = set(), set()
+    for key in ("cutouts", "skipped"):
+        table = earlier[key]
+        if len(table) and "image" in table.columns:
+            done_pairs |= {(n, i) for n, i in zip(table["Name"], table["image"]) if i}
+    for key in ("mosaics", "skipped"):
+        table = earlier[key]
+        if len(table) and "images" in table.columns:
+            done_nights |= {(n, night) for n, night, images
+                            in zip(table["Name"], table["night"], table["images"]) if images}
+    clash_pairs = sorted({(p.name, p.image.name) for p in pairs} & done_pairs)
+    clash_nights = sorted(set(mosaic_nights) & done_nights)
+    return clash_pairs, clash_nights
+
+
 def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal, types=TYPES,
         cache_size=4):
     types = set(types)
@@ -1136,9 +1213,28 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc)
+    run_id = make_run_id(started)
+
+    # Earlier runs in this folder: their rows are kept, and what they made is not redone.
+    earlier_runs = read_run_info(out_dir / RUN_INFO_FILE)
+    if run_id in earlier_runs:
+        raise ValueError(f"run_id {run_id} is already in {out_dir / RUN_INFO_FILE}")
+    legacy_run_id = next(iter(earlier_runs)) if len(earlier_runs) == 1 else None
+    earlier = {key: read_index(out_dir / name, legacy_run_id) for key, name in INDEX_FILES.items()}
 
     print(f"Reading the headers of {len(selected)} images...")
     pairs = read_pairs(selected, files)
+    groups = {}
+    for pair in pairs:
+        groups.setdefault((pair.name, pair.image.night), []).append(pair)
+    groups = {key: group for key, group in groups.items() if len(group) > 1}
+    clash_pairs, clash_nights = already_done(earlier, pairs, groups)
+    if clash_pairs or clash_nights:
+        listed = [f"{n} in {i}" for n, i in clash_pairs] + [f"{n}, night {d} (mosaic)"
+                                                          for n, d in clash_nights]
+        raise ValueError(f"{len(listed)} cutouts or mosaics of this run are already in {out_dir} "
+                         f"(from an earlier run): {'; '.join(listed[:20])}. Choose another --out, "
+                         "or narrow --names/--pmin to what is not there yet.")
     cache = _ImageData(cache_size)
 
     # 1. One native-pixel cutout per pair, image by image (each image read once).
@@ -1157,10 +1253,6 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
                 skipped_rows.append(skipped)
 
     # 2. Mosaics: one object, one night, several images.
-    groups = {}
-    for pair in pairs:
-        groups.setdefault((pair.name, pair.image.night), []).append(pair)
-    groups = {key: group for key, group in groups.items() if len(group) > 1}
     mosaic_rows = []
     for (name, night), group in sorted(groups.items(), key=lambda item: (item[0][1], item[0][0])):
         print(f"Mosaic candidates: {name}, night {night}, {len(group)} images")
@@ -1173,14 +1265,17 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
     index = pd.DataFrame(index_rows)
     if len(index):
         index = index.sort_values(["Name", "start_utc"])
-    index.to_csv(out_dir / "cutouts_index.csv", index=False)
     mosaics = pd.DataFrame(mosaic_rows)
     if len(mosaics):
         mosaics = mosaics.sort_values(["Name", "night", "mosaic"])
-    mosaics.to_csv(out_dir / "mosaics_index.csv", index=False)
     skipped = pd.DataFrame(skipped_rows, columns=SKIPPED_COLUMNS)
-    skipped.to_csv(out_dir / "cutouts_skipped.csv", index=False)
+    # Append this run's rows, tagged with its run_id, after those of earlier runs.
+    for key, table in (("cutouts", index), ("mosaics", mosaics), ("skipped", skipped)):
+        table.insert(0, "run_id", run_id)
+        combined = pd.concat([earlier[key], table], ignore_index=True) if len(earlier[key]) else table
+        _write_atomic(out_dir / INDEX_FILES[key], lambda path: combined.to_csv(path, index=False))
     run_info = {
+        "run_id": run_id,
         "created_utc": started.isoformat(),
         "command": " ".join(sys.argv),
         "tables": str(Path(tables_dir).resolve()),
@@ -1201,9 +1296,10 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
             "matplotlib": matplotlib.__version__, "pandas": pd.__version__, "pillow": PIL.__version__,
         },
     }
-    (out_dir / "run_info.json").write_text(json.dumps(run_info, indent=2))
-    print(f"\n{len(index_rows)} cutouts and {len(mosaic_rows)} mosaics in {out_dir}; "
-          f"{len(skipped_rows)} skipped (cutouts_skipped.csv).")
+    all_runs = {**earlier_runs, run_id: run_info}
+    _write_atomic(out_dir / RUN_INFO_FILE, lambda path: path.write_text(json.dumps(all_runs, indent=2)))
+    print(f"\nRun {run_id}: {len(index_rows)} cutouts and {len(mosaic_rows)} mosaics in {out_dir}; "
+          f"{len(skipped_rows)} skipped (cutouts_skipped.csv). Runs in this folder: {len(all_runs)}.")
     return index, mosaics, skipped
 
 
@@ -1211,7 +1307,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     parser.add_argument("--tables", type=Path, required=True, help="Folder of <image>_results.csv (j-pod output)")
     parser.add_argument("-d", "--dir", type=Path, required=True, help="Folder of the FITS images of that run")
-    parser.add_argument("--out", type=Path, required=True, help="Folder for the cutouts (must not hold earlier cutouts)")
+    parser.add_argument("--out", type=Path, required=True, help="Folder for the cutouts. It may hold earlier runs: their index rows\n"
+                        + "and run_info.json nodes are kept, and this run's are added")
     parser.add_argument("--pmin", type=float, default=0.0,
                         help="Cut only pairs with P_det >= PMIN (default 0: every pair)")
     parser.add_argument("--names", nargs="+", default=None,
