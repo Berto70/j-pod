@@ -123,6 +123,7 @@ REQUIRED_COLUMNS = {
     "LOV_PA [deg]": ("LOV_PA", u.deg),
     "V [mag]": ("V", u.mag),
     "P_pos": ("P_pos", None),
+    "P_mag": ("P_mag", None),
     "P_det": ("P_det", None),
 }
 
@@ -568,7 +569,7 @@ def render(base, data, wcs, overlays, title, png_text, types, annotated_note="")
         write_png(record["png"], grey, alpha, {**png_text, "Black level": vmin, "White level": vmax,
                                                "Mirror x": flip_x, "rot90 turns": n_rot,
                                                "Software": f"j-pod {__version__}"})
-    title = f"{title}\nlinear stretch [{vmin:.4g}, {vmax:.4g}]   North {residual:+.2f}° from up"
+    # title = f"{title}\nlinear stretch [{vmin:.4g}, {vmax:.4g}]   North {residual:+.2f}° from up"
     if "annotated" in types:
         record["annotated_png"] = base.with_name(base.name + "_annotated.png")
         compass = {"N": _unit_pixel_vector(wcs, xc, yc, 0.0), "E": _unit_pixel_vector(wcs, xc, yc, 90.0)}
@@ -659,6 +660,7 @@ class Pair:
     lov_pa: float             # [deg]
     v: float                  # [mag]
     p_pos: float
+    p_mag: float
     p_det: float
 
 
@@ -714,7 +716,7 @@ def read_pairs(selected, files):
                 ra1=row["RA_end"].to_value(u.deg), dec1=row["DEC_end"].to_value(u.deg),
                 smaa=row["SMAA_3sigma"].to_value(u.arcsec), smia=row["SMIA_3sigma"].to_value(u.arcsec),
                 lov_pa=row["LOV_PA"].to_value(u.deg), v=row["V"].to_value(u.mag),
-                p_pos=float(row["P_pos"]), p_det=float(row["P_det"]),
+                p_pos=float(row["P_pos"]), p_mag=float(row["P_mag"]), p_det=float(row["P_det"]),
             ))
     return pairs
 
@@ -763,7 +765,7 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types):
     (None, skipped_row)."""
     image = pair.image
     base = {"Name": pair.name, "image": image.name, "night": image.night,
-            "P_pos": pair.p_pos, "P_det": pair.p_det, "SMAA_3sigma [arcsec]": pair.smaa}
+            "P_pos": pair.p_pos, "P_mag": pair.p_mag, "P_det": pair.p_det, "SMAA_3sigma [arcsec]": pair.smaa}
     pad = CUTOUT_PADDING_ARCSEC / image.pixel_scale
     box = cutout_box(pair.x0, pair.y0, pair.x1, pair.y1, pair.a, pair.b, pair.angle, pad,
                      image.nx, image.ny, CUTOUT_MIN_SIDE_PX, CUTOUT_MAX_OUTSIDE_PX)
@@ -785,8 +787,8 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types):
     stem = folder / image.path.stem
     overlays = pair_overlays(pair, lambda x, y: (np.asarray(x) - ix0, np.asarray(y) - iy0),
                              OVERLAY_COLOURS[0], "", draw_ellipse, draw_nominal)
-    title = (f"{pair.name}   {image.name}\nstart {image.start.utc.isot} UTC   V = {pair.v:.2f}   "
-             f"P_pos = {pair.p_pos:.3g}   P_det = {pair.p_det:.3g}   "
+    title = (f"{pair.name}   {image.name}\nV = {pair.v:.2f}   "
+             f"P_pos = {pair.p_pos:.3g}   P_mag = {pair.p_mag}    P_det = {pair.p_det:.3g}   "
              f"{ELLIPSE_NSIGMA:g}σ ellipse {pair.smaa:.1f}\" x {pair.smia:.1f}\"")
     try:
         rendering = render(stem, cutout.data, cutout.wcs, overlays, title, {
@@ -815,6 +817,7 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types):
             "LOV_PA": (pair.lov_pa, "[deg] major-axis PA, North through East"),
             "VPRED": (pair.v, "[mag] predicted V"),
             "P_POS": (pair.p_pos, "j-pod P_pos in this image"),
+            "P_MAG": (pair.p_mag, "j-pod P_mag in this image"),
             "P_DET": (pair.p_det, "j-pod P_det in this image"),
             "JPODVER": (__version__, "j-pod version"),
         })
