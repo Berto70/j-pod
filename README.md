@@ -314,8 +314,8 @@ command exits with status 1, and `j-pod` refuses the dataset unless
 `DATE_OBS` and `TIME_REFERENCE` (to override the observation time or its
 meaning within the exposure), `ZOOM_OBJECTS` (packed designations shown in
 the zoom plot), the coarse-cut margin, the output columns, the ASSIST force
-model, IAS15 mode, ephemeris paths and non-gravitational g(r), the V − r colour
-per filter (`V_MINUS_FILTER`) and the trailing-loss coefficients are set in
+model, IAS15 mode, ephemeris paths and non-gravitational g(r), the V − m colour
+per filter and taxonomic complex (`V_MINUS_FILTER`, `TAXON_FRACTIONS`) and the trailing-loss coefficients are set in
 `jpod/config.py`.
 
 ### Limiting magnitude
@@ -323,10 +323,28 @@ per filter (`V_MINUS_FILTER`) and the trailing-loss coefficients are set in
 The limiting magnitude used for `P_mag` is selected in this order:
 
 1. a header `MAGLIM` card, compared with the predicted asteroid magnitude
-   after the colour offset of the image's filter (`V_MINUS_FILTER`; rSDSS:
-   r − V = −0.23 mag; Section 6 of the pipeline guide); with `--header-only`
+   after the colour offset of the image's filter. The spectral type is
+   unknown, so `P_mag` is averaged over the taxonomic complexes:
+   P_mag = Σ_k f_k · P_mag(m = V − c_k), with the colours c_k in
+   `V_MINUS_FILTER` (rSDSS: S 0.265, C 0.19, other 0.21 mag) and the fractions
+   f_k of known NEOs in `TAXON_FRACTIONS` (S 0.66, C 0.23, other 0.11); with `--header-only`
    the image pixels are then not measured at all (images whose header lacks
    the FWHM, `MAGLIM` or a zero point are skipped and listed);
+   `MAGLIM` is a 5σ noise depth, not a completeness. Its aperture is named by
+   the `MAGLIMAP` card, and `MAGLIM_CALIBRATION` in `jpod/config.py` turns it
+   into a 50% completeness magnitude and a logistic width:
+   P_mag = Φ((MAGLIM + offset − m) / √((1.702·width)² + σ_V²)).
+   For J-VAR, `jpod/helpers/edit_jvar_header.py` writes the 2×FWHM depth
+   (`dept2fwhm`) to `MAGLIM`, `MAGLIMAP = 2FWHM` and the 3″ depth to `MAG3ARC`;
+   "2FWHM" uses offset +0.18 mag and width 0.18 mag for single frames:
+   CEFCA's injection completeness (M50S, KS) of J-PLUS DR4 rSDSS coadds
+   (M50S − depth = −0.16), corrected by +0.34 mag because the coadd depths
+   are too optimistic compared with their own frames (see the comments at
+   `MAGLIM_CALIBRATION`). Use `--sigmav model` for a per-pair σ_V calibrated on
+   Morate's detections (`SIGMA_H_MAG` 0.17, `SIGMA_G` 0.05). A `MAGLIM`
+   without `MAGLIMAP` (written by an older version of the script: the 3″
+   depth, which drifts by ~1 mag with seeing) stops the image, or is skipped
+   with `--header-only`;
 2. for images identified as V band, a sky-Poisson estimate in a 3″-diameter
    aperture at the `--snr` threshold, using a header or V50-derived zero
    point;

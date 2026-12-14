@@ -4,7 +4,11 @@ P_pos : probability that the true position (2D Gaussian built from the
         propagated 3-sigma uncertainty ellipse) is inside the image at the
         start and at the end of the exposure.
 P_mag : probability that the true magnitude (Gaussian around V_trailing, width
-        sigma_V) is brighter than the limiting magnitude. sigma_V is either one
+        sigma_V) is brighter than the limiting magnitude. With a header MAGLIM,
+        the limit is the 50% completeness MAGLIM + m50_offset_mag and the
+        detection efficiency has a logistic width (config.MAGLIM_CALIBRATION);
+        the V - filter colour is averaged over the taxonomic complexes
+        (config.V_MINUS_FILTER, config.TAXON_FRACTIONS). sigma_V is either one
         number for every pair or, with --sigmav model, computed per pair by
         predicted_magnitude_sigma().
 """
@@ -16,10 +20,13 @@ from scipy.stats import multivariate_normal, norm
 from .config import (
     ELLIPSE_NSIGMA,
     LIGHTCURVE_AMPLITUDE_MAG,
+    LOGISTIC_TO_PROBIT,
+    MAGLIM_CALIBRATION,
     LIGHTCURVE_PHASE_SLOPE_PER_DEG,
     SIGMA_G,
     SIGMA_H_MAG,
     SIGMA_V_MINUS_FILTER,
+    TAXON_FRACTIONS,
     V_MINUS_FILTER,
 )
 from .propagator.magnitude import hg_apparent_magnitude
@@ -73,14 +80,40 @@ def magnitude_probability(v, v_lim, sigma_v):
     return norm.cdf((v_lim - v) / sigma_v)
 
 
-def filter_colour(filter_name):
-    """V - m colour of the filter (config.V_MINUS_FILTER); raises if it is not listed."""
-    if filter_name not in V_MINUS_FILTER:
+def filter_colours(filter_name, colours_by_filter, fractions):
+    """(V - m colours, fractions) of the taxonomic complexes for one filter, as two arrays.
+
+    colours_by_filter is config.V_MINUS_FILTER, fractions config.TAXON_FRACTIONS.
+    Raises if the filter is not listed, if its complexes differ from those of
+    fractions, or if the fractions are not positive and summing to 1.
+    """
+    if filter_name not in colours_by_filter:
         raise ValueError(
             f"no V - m colour for filter {filter_name!r}: add it to V_MINUS_FILTER in "
-            f"jpod/config.py (listed: {', '.join(V_MINUS_FILTER)})"
+            f"jpod/config.py (listed: {', '.join(colours_by_filter)})"
         )
-    return V_MINUS_FILTER[filter_name]
+    colours = colours_by_filter[filter_name]
+    if set(colours) != set(fractions):
+        raise ValueError(f"V_MINUS_FILTER[{filter_name!r}] lists complexes {sorted(colours)}, "
+                         f"TAXON_FRACTIONS lists {sorted(fractions)}: they must be the same")
+    names = sorted(fractions)
+    f = np.array([fractions[k] for k in names], dtype=float)
+    if np.any(~np.isfinite(f)) or np.any(f <= 0) or abs(f.sum() - 1.0) > 1e-9:
+        raise ValueError(f"TAXON_FRACTIONS must be positive and sum to 1, got {fractions}")
+    return np.array([colours[k] for k in names], dtype=float), f
+
+
+def mixture_magnitude_probability(m_band, m_lim, sigma, colours, fractions):
+    """sum_k f_k * P(m_k <= m_lim), m_k ~ N(m_band - colours[k], sigma^2).
+
+    m_band: predicted magnitude in the band of colours (V) per pair; sigma: per pair
+    or scalar; colours, fractions: one value per taxonomic complex.
+    """
+    m_band = np.asarray(m_band, dtype=float)
+    p = np.zeros(np.broadcast(m_band, sigma).shape)
+    for c, f in zip(colours, fractions):
+        p = p + f * magnitude_probability(m_band - c, m_lim, sigma)
+    return p
 
 
 def predicted_magnitude_sigma(G, phase_angle_deg, sigma_h_mag, sigma_g,
@@ -120,6 +153,18 @@ def predicted_magnitude_sigma(G, phase_angle_deg, sigma_h_mag, sigma_g,
         raise ValueError(f"sigma_V is not finite for rows {bad[:10].tolist()} "
                          f"(phase angles {alpha_deg[bad[:10]].tolist()} deg)")
     return sigma
+
+
+def maglim_calibration(aperture):
+    """(m50 offset, logistic width) in mag for a MAGLIM of this aperture (MAGLIMAP)."""
+    if aperture not in MAGLIM_CALIBRATION:
+        raise ValueError(
+            f"MAGLIM aperture {aperture!r} has no calibration in MAGLIM_CALIBRATION "
+            f"(jpod/config.py; listed: {', '.join(MAGLIM_CALIBRATION)}). A MAGLIM without "
+            "MAGLIMAP was written by an older edit_jvar_header.py (the 3\" depth): rerun it."
+        )
+    calibration = MAGLIM_CALIBRATION[aperture]
+    return calibration["m50_offset_mag"], calibration["width_mag"]
 
 
 def _plain(column):
@@ -194,10 +239,15 @@ def add_detection_probability(table, info, v_lim, m_lim, sigma_v):
         sigma = np.full(n, float(sigma_v))
 
     if m_lim is not None:
-        # The header limit is in the image's filter: compare m = V - (V - m). A
-        # constant shift leaves the Gaussian width unchanged.
-        filter_magnitude = magnitude_for_probability - filter_colour(info.filter_name)
-        p_mag = magnitude_probability(filter_magnitude, m_lim, sigma)
+        # The header limit is in the image's filter: compare m = V - (V - m), with
+        # the colour of each taxonomic complex, and average over the complexes.
+        colours, fractions = filter_colours(info.filter_name, V_MINUS_FILTER, TAXON_FRACTIONS)
+        # Detection efficiency: logistic of width w around m50 = MAGLIM + offset,
+        # averaged over the Gaussian error of the prediction (probit approximation).
+        m50_offset, width = maglim_calibration(info.header_lim_mag_aperture)
+        total_sigma = np.hypot(LOGISTIC_TO_PROBIT * width, sigma)
+        p_mag = mixture_magnitude_probability(magnitude_for_probability, m_lim + m50_offset,
+                                              total_sigma, colours, fractions)
     else:
         p_mag = magnitude_probability(magnitude_for_probability, v_lim, sigma)
 

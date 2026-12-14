@@ -120,16 +120,63 @@ SLOW_OBJECT_S = 60.0
 # ---------------------------------------------------------------------------
 # Detection probability
 # ---------------------------------------------------------------------------
-# V - m colour per filter (keys: header FILTER values), used to compare the
-# predicted V with a header MAGLIM, which is a depth in the image's own filter:
-# m = V - V_MINUS_FILTER[filter]. One mean NEA colour per filter for all
-# objects. rSDSS: 0.23 (Hoffmann et al. 2024). An image with MAGLIM in a filter
-# not listed here stops with an error (or, with --header-only, is skipped and
-# listed); add the other T80Cam filters when they are used. Not applied when
-# the limit is a V-band value (--vlim or the V50 calibration).
+# V - m colour per filter (keys: header FILTER values) and taxonomic complex,
+# used to compare the predicted V with a header MAGLIM, which is a depth in the
+# image's own filter: m = V - V_MINUS_FILTER[filter][complex]. The spectral type
+# of a predicted object is unknown, so P_mag is the average over the complexes,
+# weighted by TAXON_FRACTIONS (exact expectation, no random draw):
+#   P_mag = sum_k f_k * P_mag(m = V - c_k).
+# Each filter must list every complex of TAXON_FRACTIONS. An image with MAGLIM
+# in a filter not listed here stops with an error (or, with --header-only, is
+# skipped and listed); add the other T80Cam filters when they are used. Not
+# applied when the limit is a V-band value (--vlim or the V50 calibration).
+# rSDSS: from Morate's J-PLUS/J-VAR catalogue, g - r of the same night turned
+# into V - r with Lupton (2005), V - r = 0.4216 (g - r) - 0.0038, split by the
+# catalogue's albedo: pV < 0.1 (C-like) 0.19, pV > 0.15 (S-like) 0.265,
+# 0.10-0.15 0.21 (used for "other"); about 4,000 main-belt rows, 14 Dec 2026.
 V_MINUS_FILTER = {
-    "rSDSS": 0.23,
+    "rSDSS": {"S": 0.265, "C": 0.19, "other": 0.21},
 }
+# Fractions of the taxonomic complexes among KNOWN NEOs (observed, not debiased:
+# j-pod predicts catalogued objects). MITHNEOS, Marsset et al. (2022, PSJ 3,
+# 157; arXiv:2202.13796): S + Q 66 %, carbonaceous B + C + P + D 23 %, the rest
+# (X, V, A, ...) 11 %. Must sum to 1.
+TAXON_FRACTIONS = {"S": 0.66, "C": 0.23, "other": 0.11}
+# TODO (Gabriele, 14 Dec 2026): catalogue H is too bright on average. Morate's
+# detections are fainter than predicted by +0.02 mag (H ~ 14) to +0.11 mag
+# (H ~ 15-16) once the measured V - r is used, and by ~ +0.1 mag for NEAs.
+# Not corrected for now; if it is, add it to the predicted magnitude.
+
+# Detection efficiency relative to a header MAGLIM, by MAGLIM's aperture (the
+# MAGLIMAP card): P_mag = Phi((MAGLIM + m50_offset_mag - m) / s), with
+# s = sqrt((LOGISTIC_TO_PROBIT * width_mag)^2 + sigma_V^2). This is the logistic
+# fading function eps(m) = 1 / (1 + exp((m - m50) / width_mag)) (Veres & Chesley
+# 2017; Sorcha) averaged over the Gaussian error sigma_V of the predicted
+# magnitude, with the probit approximation (logistic of scale w ~ normal CDF of
+# sigma 1.702 w).
+# "2FWHM" (MAGLIM = the frame's dept2fwhm, the 5-sigma sky-noise depth in a
+# 2xFWHM aperture), calibrated for SINGLE rSDSS frames (Dec 2026):
+# - CEFCA's injection completeness exists only for coadds. On 2,563 J-PLUS DR4
+#   rSDSS coadds (jplus.TileImage) M50S - DEPTH2FWHM5S = -0.16 +- 0.08 mag, flat
+#   in seeing over FWHM 0.86-2.7"; width 1/KS = 0.184 (0.17-0.20), also flat.
+# - The coadd depths are too optimistic: combining each tile's frames (J-PLUS
+#   frame calibration CSV, optimal weights) predicts a 3" coadd depth 0.337 mag
+#   shallower than DEPTH3ARC5S, with a scatter of 0.007 mag, at every seeing and
+#   number of frames: a noise underestimate by a factor 1.36 in the resampled
+#   coadds (correlated noise; inference). Single frames are not resampled.
+# - So for frames m50 = dept2fwhm - 0.16 + 0.34 = dept2fwhm + 0.18. A second
+#   route (M50S against the frames' combined depth, corrected for the coadd's
+#   broader PSF) gives +0.22 +- 0.02; the systematic range is +0.18 to +0.23.
+#   +0.18 equals the point-source (matched-filter) 5-sigma depth of a Gaussian
+#   PSF, dept2fwhm + 0.18.
+# - The width does not change with a constant noise factor: 0.18 mag.
+# Still to be confirmed with injections in J-VAR frames. A MAGLIM whose aperture
+# is not listed here stops the image with an error (with --header-only it is
+# skipped and listed). Not used for V-band limits (--vlim or the V50 calibration).
+MAGLIM_CALIBRATION = {
+    "2FWHM": {"m50_offset_mag": 0.18, "width_mag": 0.18},
+}
+LOGISTIC_TO_PROBIT = 1.702
 
 # Uncertainty of the predicted magnitude, per object-image pair (used by P_mag
 # with --sigmav model; a number given to --sigmav is used for every pair instead):
@@ -143,21 +190,36 @@ V_MINUS_FILTER = {
 #            (amplitude-phase relation, Zappala et al. 1990).
 # The terms are independent and added in quadrature. The orbit's distance
 # uncertainty is left out: 5 log10(Delta) changes by < 0.02 mag for a 1 % error
-# in Delta. Starting values from the literature, to be calibrated on observed
-# minus predicted magnitudes (e.g. Morate's J-VAR detections):
-# - SIGMA_H_MAG: scatter of catalogue H, 0.24-0.33 mag at H = 12-20 (Pravec et
-#   al. 2012, Icarus 221, 365); NEOCC .ke1 files give H without an error.
-# - SIGMA_G: spread of G among asteroid types (~0.1); most NEAs use G = 0.15.
-# - LIGHTCURVE_AMPLITUDE_MAG: typical zero-phase amplitude of small NEAs, 0.2-0.3 mag.
+# in Delta. Calibrated (Dec 2026) on Morate's J-VAR and J-PLUS rSDSS detections
+# predicted >= 1.5 mag brighter than the frame's dept2fwhm (residual
+# r_obs - (MAG_V - V_r), phase angles from JPL Horizons; pmag-near-limit/
+# sigma_m_calibration/calibrate_sigma_m.py and fit_sigma_terms.py):
+# - main belt (~11,700 detections): robust sigma 0.15-0.19 below 30 deg; tails
+#   heavier than Gaussian, Gaussian-equivalent over 5-95 % 0.20-0.23. Within one
+#   object at similar phase 0.10, which confirms the lightcurve term. No need for
+#   a G term below 30 deg (sigma_G = 0.02 [0, 0.05]). No dependence on H.
+# - NEAs (42 detections of 33 objects, phase 2-76 deg): best SIGMA_H_MAG = 0.17
+#   [0.13, 0.22] with SIGMA_G = 0.05 (chi2/N = 1.06; 0.24/0.10 gives 0.64). These
+#   are bright, well-observed NEAs (H 14-22); faint new NEAs may have worse H.
+#   For comparison, Pravec et al. (2012, Icarus 221, 365) found catalogue-H
+#   scatters of 0.20-0.24 (MPCORB, 2011) at H = 12-20, mostly main-belt.
+# - SIGMA_H_MAG = 0.17: H error plus the remaining between-object scatter.
+#   NEOCC .ke1 files give H without an error.
+# - SIGMA_G = 0.05: kept non-zero for NEAs seen far from the phase angles at
+#   which their H was fitted (Pravec's type priors: G = 0.24 +- 0.11 S, 0.12 +- 0.08 C).
+# - LIGHTCURVE_AMPLITUDE_MAG = 0.25, measured 0.26 [0.21, 0.28].
 # - LIGHTCURVE_PHASE_SLOPE_PER_DEG: 0.03 per deg for S types (Zappala et al. 1990).
-# - SIGMA_V_MINUS_FILTER: spread of the V - m colour; S and C types differ by
-#   ~0.08 mag in V - r. Only used when P_mag compares with a header MAGLIM.
-SIGMA_H_MAG = 0.3
-SIGMA_G = 0.1
+# - SIGMA_V_MINUS_FILTER: spread of the V - m colour WITHIN one taxonomic
+#   complex (the spread between complexes is in the V_MINUS_FILTER mixture).
+#   rSDSS: 0.023 (C-like) and 0.027 (S-like) in Morate's g - r, which also holds
+#   measurement noise, so an upper limit. Only used when P_mag compares with a
+#   header MAGLIM.
+SIGMA_H_MAG = 0.17
+SIGMA_G = 0.05
 LIGHTCURVE_AMPLITUDE_MAG = 0.25
 LIGHTCURVE_PHASE_SLOPE_PER_DEG = 0.03
 SIGMA_V_MINUS_FILTER = {
-    "rSDSS": 0.05,
+    "rSDSS": 0.025,
 }
 
 # Trailing loss dm = 1.25 log10(1 + a x^2 / (1 + b x)), x = trail length / FWHM
@@ -222,7 +284,7 @@ MOSAIC_SKY_MIN_PIXELS = 10000
 # Header cards of the source image copied into each FITS cutout (when present).
 CUTOUT_HEADER_CARDS = (
     "FILTER", "EXPTIME", "TEXPTIME", "DATE-OBS", "BUNIT", "GAIN", "SATURATE",
-    "MAGLIM", "ZP", "TELESCOP", "INSTRUME",
+    "MAGLIM", "MAGLIMAP", "MAG3ARC", "ZP", "TELESCOP", "INSTRUME",
 )
 
 # PNG display stretch, after arXiv:2609.30361 Sect. 2.4: sample the central part of

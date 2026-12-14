@@ -8,8 +8,18 @@ df = pd.read_csv(csv_path)
 
 df_r = df.loc[df['filter'] == 'rSDSS']
 
+# MAGLIM is the 5-sigma depth in a 2xFWHM aperture (dept2fwhm). It follows the
+# 50% completeness of point sources at every seeing; the 3" depth drifts by ~1 mag
+# between FWHM 1" and 3" (J-PLUS DR4 coadds, M50S vs depths, 2026-12-14). The 3"
+# depth is kept in MAG3ARC. MAGLIMAP names the aperture of MAGLIM, so that j-pod
+# can pick the matching calibration (config.MAGLIM_CALIBRATION) and refuse a MAGLIM
+# written by an older version of this script (the 3" depth).
+MAGLIM_SOURCE_COLUMN = "dept2fwhm"
+MAGLIM_APERTURE = "2FWHM"
+
 header_map = {
-    "depth3arc5s": ("MAGLIM", "5-sigma point-source limiting magnitude"),
+    MAGLIM_SOURCE_COLUMN: ("MAGLIM", "5-sigma point-source depth, 2xFWHM aperture"),
+    "depth3arc5s": ("MAG3ARC", "5-sigma point-source depth, 3 arcsec aperture"),
     "zp": ("ZP", "Photometric zero point"),
     "fwhm_arcsec": ("OAJ PRO FWHMSEXT", "Full width at half maximum in arcseconds"),
     "exptime_s": ("TEXPTIME", "Exposure time in seconds"),
@@ -39,5 +49,15 @@ for _, row in df_r.iterrows():
             # Skip NaN/missing values
             if pd.notna(val):
                 header[fits_key] = (val, comment)
+
+        # MAGLIM and its aperture go together. Without dept2fwhm, remove a MAGLIM
+        # left by an earlier run (it would be the 3" depth) instead of keeping it.
+        if pd.notna(row[MAGLIM_SOURCE_COLUMN]):
+            header["MAGLIMAP"] = (MAGLIM_APERTURE, "aperture of MAGLIM")
+        else:
+            for stale in ("MAGLIM", "MAGLIMAP"):
+                if stale in header:
+                    del header[stale]
+                    print(f"{image_path}: no {MAGLIM_SOURCE_COLUMN}; removed {stale}")
 
     print(f"Updated header for {image_path}")

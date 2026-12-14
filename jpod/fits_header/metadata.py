@@ -97,6 +97,7 @@ class HeaderMetadata:
     header_fwhm_unit: str | None
     header_fwhm_source: str | None
     header_lim_mag: float | None
+    header_lim_mag_aperture: str | None
     header_zero_points: tuple[tuple[str, float], ...]
     header_saturation: float | None
     header_gain_e_per_adu: float | None
@@ -160,6 +161,8 @@ def resolve_header_metadata(
         fwhm_pixels = fwhm_value
 
     header_lim_mag = header["MAGLIM"] if "MAGLIM" in header else None
+    # Aperture of MAGLIM ("2FWHM" from helpers/edit_jvar_header.py); None if absent.
+    header_lim_mag_aperture = str(header["MAGLIMAP"]).strip() if "MAGLIMAP" in header else None
 
     header_zero_points = []
     for keyword in ("ZP", "MAGZERO", "PHOTZP"):
@@ -198,6 +201,7 @@ def resolve_header_metadata(
         fwhm_unit,
         fwhm_source,
         header_lim_mag,
+        header_lim_mag_aperture,
         tuple(header_zero_points),
         header_saturation,
         header_gain,

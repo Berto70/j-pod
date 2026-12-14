@@ -32,6 +32,7 @@ from .output import save_table_csv
 from .parser import create_parser, resolve_path
 from .config import (
     DATE_OBS,
+    MAGLIM_CALIBRATION,
     OBSCODES_JSON,
     OUTPUT_COLUMNS,
     TIME_REFERENCE,
@@ -233,8 +234,13 @@ def pipeline(
     add_detection_probability(table, info, v_lim, m_lim, args.sigmav)
     survivors = np.asarray(table["P_det"], dtype=float) >= args.pmin
     table["detectable"] = survivors
-    limit_text = (f"MAGLIM = {m_lim:.2f} ({info.filter_name})" if m_lim is not None
-                  else f"V_lim = {v_lim:.2f}")
+    if m_lim is not None:
+        m50_offset = MAGLIM_CALIBRATION[info.header_lim_mag_aperture]["m50_offset_mag"]
+        width = MAGLIM_CALIBRATION[info.header_lim_mag_aperture]["width_mag"]
+        limit_text = (f"MAGLIM = {m_lim:.2f} ({info.filter_name}, {info.header_lim_mag_aperture}), "
+                      f"m50 = {m_lim + m50_offset:.2f}, width {width:.2f}")
+    else:
+        limit_text = f"V_lim = {v_lim:.2f}"
     sigma_values = np.asarray(table["sigma_V"].value)
     sigma_text = (f"{args.sigmav}" if args.sigmav != "model" or not np.any(np.isfinite(sigma_values))
                   else f"model, median {np.nanmedian(sigma_values):.2f} mag")
@@ -273,6 +279,9 @@ def missing_header_values(info):
         missing.append("a usable FWHM")
     if info.header_lim_mag is None:
         missing.append("MAGLIM")
+    elif info.header_lim_mag_aperture not in MAGLIM_CALIBRATION:
+        missing.append(f"a calibrated MAGLIM aperture (MAGLIMAP = {info.header_lim_mag_aperture!r}; "
+                       "rerun helpers/edit_jvar_header.py)")
     if not info.header_zero_points:
         missing.append("a zero point (ZP, MAGZERO or PHOTZP)")
     if info.filter_name not in V_MINUS_FILTER:
