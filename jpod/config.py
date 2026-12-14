@@ -24,7 +24,7 @@ OUTPUT_COLUMNS = [
     "trail_length", "trail_length [px]", "trail_length / FWHM",
     "trailing_loss",
     "SMAA_3sigma", "SMIA_3sigma", "LOV_PA", "ellipse_angle",
-    "P_pos", "P_mag", "P_det", "detectable",
+    "sigma_V", "P_pos", "P_mag", "P_det", "detectable",
 ]
 
 # Figures
@@ -129,6 +129,35 @@ SLOW_OBJECT_S = 60.0
 # the limit is a V-band value (--vlim or the V50 calibration).
 V_MINUS_FILTER = {
     "rSDSS": 0.23,
+}
+
+# Uncertainty of the predicted magnitude, per object-image pair (used by P_mag
+# with --sigmav model; a number given to --sigmav is used for every pair instead):
+#   sigma_V^2 = SIGMA_H_MAG^2 + sigma_G^2 + sigma_lc^2 (+ SIGMA_V_MINUS_FILTER^2 with MAGLIM)
+# sigma_G  = |V(G + SIGMA_G) - V(G - SIGMA_G)| / 2 at the pair's phase angle, with
+#            the same H,G function as the ephemerides (propagator/magnitude.py):
+#            the error of the phase function, which grows with phase angle.
+# sigma_lc = A(alpha) / (2 sqrt 2): standard deviation of a sinusoidal lightcurve
+#            of peak-to-peak amplitude A seen at a random rotational phase, with
+#            A(alpha) = LIGHTCURVE_AMPLITUDE_MAG * (1 + LIGHTCURVE_PHASE_SLOPE_PER_DEG * alpha)
+#            (amplitude-phase relation, Zappala et al. 1990).
+# The terms are independent and added in quadrature. The orbit's distance
+# uncertainty is left out: 5 log10(Delta) changes by < 0.02 mag for a 1 % error
+# in Delta. Starting values from the literature, to be calibrated on observed
+# minus predicted magnitudes (e.g. Morate's J-VAR detections):
+# - SIGMA_H_MAG: scatter of catalogue H, 0.24-0.33 mag at H = 12-20 (Pravec et
+#   al. 2012, Icarus 221, 365); NEOCC .ke1 files give H without an error.
+# - SIGMA_G: spread of G among asteroid types (~0.1); most NEAs use G = 0.15.
+# - LIGHTCURVE_AMPLITUDE_MAG: typical zero-phase amplitude of small NEAs, 0.2-0.3 mag.
+# - LIGHTCURVE_PHASE_SLOPE_PER_DEG: 0.03 per deg for S types (Zappala et al. 1990).
+# - SIGMA_V_MINUS_FILTER: spread of the V - m colour; S and C types differ by
+#   ~0.08 mag in V - r. Only used when P_mag compares with a header MAGLIM.
+SIGMA_H_MAG = 0.3
+SIGMA_G = 0.1
+LIGHTCURVE_AMPLITUDE_MAG = 0.25
+LIGHTCURVE_PHASE_SLOPE_PER_DEG = 0.03
+SIGMA_V_MINUS_FILTER = {
+    "rSDSS": 0.05,
 }
 
 # Trailing loss dm = 1.25 log10(1 + a x^2 / (1 + b x)), x = trail length / FWHM

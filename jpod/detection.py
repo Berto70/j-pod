@@ -4,14 +4,25 @@ P_pos : probability that the true position (2D Gaussian built from the
         propagated 3-sigma uncertainty ellipse) is inside the image at the
         start and at the end of the exposure.
 P_mag : probability that the true magnitude (Gaussian around V_trailing, width
-        sigma_V) is brighter than the limiting magnitude.
+        sigma_V) is brighter than the limiting magnitude. sigma_V is either one
+        number for every pair or, with --sigmav model, computed per pair by
+        predicted_magnitude_sigma().
 """
 
 import astropy.units as u
 import numpy as np
 from scipy.stats import multivariate_normal, norm
 
-from .config import ELLIPSE_NSIGMA, V_MINUS_FILTER
+from .config import (
+    ELLIPSE_NSIGMA,
+    LIGHTCURVE_AMPLITUDE_MAG,
+    LIGHTCURVE_PHASE_SLOPE_PER_DEG,
+    SIGMA_G,
+    SIGMA_H_MAG,
+    SIGMA_V_MINUS_FILTER,
+    V_MINUS_FILTER,
+)
+from .propagator.magnitude import hg_apparent_magnitude
 
 MIN_VARIANCE = 1e-6   # pixel^2, avoids singular covariances for tiny ellipses
 
@@ -72,6 +83,45 @@ def filter_colour(filter_name):
     return V_MINUS_FILTER[filter_name]
 
 
+def predicted_magnitude_sigma(G, phase_angle_deg, sigma_h_mag, sigma_g,
+                              lightcurve_amplitude_mag, lightcurve_phase_slope_per_deg,
+                              sigma_colour_mag):
+    """Standard deviation [mag] of the predicted magnitude of each pair.
+
+    sigma^2 = sigma_h^2 + sigma_G_term^2 + sigma_lc^2 + sigma_colour^2, with
+    sigma_G_term = |V(G + sigma_g) - V(G - sigma_g)| / 2 at the phase angle (the
+    H,G function of propagator/magnitude.py; H, r and Delta cancel), and
+    sigma_lc = A / (2 sqrt 2), A = lightcurve_amplitude_mag
+    * (1 + lightcurve_phase_slope_per_deg * alpha): the standard deviation of a
+    sinusoid of peak-to-peak amplitude A at a random rotational phase. Pass
+    sigma_colour_mag = 0 when no colour is applied. See config.py for the values.
+    """
+    G = np.asarray(G, dtype=float)
+    alpha_deg = np.asarray(phase_angle_deg, dtype=float)
+    if G.shape != alpha_deg.shape:
+        raise ValueError(f"G {G.shape} and phase angle {alpha_deg.shape} differ in shape")
+    for name, value in (("sigma_h_mag", sigma_h_mag), ("sigma_g", sigma_g),
+                        ("lightcurve_amplitude_mag", lightcurve_amplitude_mag),
+                        ("lightcurve_phase_slope_per_deg", lightcurve_phase_slope_per_deg),
+                        ("sigma_colour_mag", sigma_colour_mag)):
+        if not np.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be finite and >= 0, got {value}")
+    finite = np.isfinite(G) & np.isfinite(alpha_deg)
+    sigma = np.full(G.shape, np.nan)
+    g, a = G[finite], alpha_deg[finite]
+    ones = np.ones_like(g)
+    sigma_g_term = np.abs(hg_apparent_magnitude(0.0 * ones, g + sigma_g, ones, ones, a)
+                          - hg_apparent_magnitude(0.0 * ones, g - sigma_g, ones, ones, a)) / 2.0
+    amplitude = lightcurve_amplitude_mag * (1.0 + lightcurve_phase_slope_per_deg * a)
+    sigma_lc = amplitude / (2.0 * np.sqrt(2.0))
+    sigma[finite] = np.sqrt(sigma_h_mag**2 + sigma_g_term**2 + sigma_lc**2 + sigma_colour_mag**2)
+    if not np.all(np.isfinite(sigma[finite])):
+        bad = np.flatnonzero(finite)[~np.isfinite(sigma[finite])]
+        raise ValueError(f"sigma_V is not finite for rows {bad[:10].tolist()} "
+                         f"(phase angles {alpha_deg[bad[:10]].tolist()} deg)")
+    return sigma
+
+
 def _plain(column):
     """Column -> float array, with masked values replaced by NaN."""
     values = column.value if isinstance(column, u.Quantity) else column
@@ -79,7 +129,12 @@ def _plain(column):
 
 
 def add_detection_probability(table, info, v_lim, m_lim, sigma_v):
-    """Add the columns P_pos, P_mag and P_det.
+    """Add the columns sigma_V, P_pos, P_mag and P_det.
+
+    sigma_v is the standard deviation [mag] of the predicted magnitude, the same
+    for every pair, or "model" for predicted_magnitude_sigma() per pair (needs
+    the G and phase_angle columns; adds the colour spread SIGMA_V_MINUS_FILTER of
+    the image's filter when comparing with MAGLIM).
 
     The table needs x_pix, y_pix and x_pix_end, y_pix_end (positions at the
     start and end of the exposure, from filter_in_image), the 3-sigma ellipse
@@ -114,14 +169,40 @@ def add_detection_probability(table, info, v_lim, m_lim, sigma_v):
     magnitude_for_probability = np.where(
         np.isfinite(trail_adjusted_magnitude), trail_adjusted_magnitude, visual_magnitude
     )
+    if sigma_v == "model":
+        if m_lim is not None:
+            if info.filter_name not in SIGMA_V_MINUS_FILTER:
+                raise ValueError(
+                    f"no colour spread for filter {info.filter_name!r}: add it to "
+                    f"SIGMA_V_MINUS_FILTER in jpod/config.py (listed: {', '.join(SIGMA_V_MINUS_FILTER)})"
+                )
+            sigma_colour = SIGMA_V_MINUS_FILTER[info.filter_name]
+        else:
+            sigma_colour = 0.0  # V-band limit: no colour conversion
+        sigma = predicted_magnitude_sigma(
+            _plain(table["G"]), u.Quantity(table["phase_angle"]).to_value(u.deg),
+            SIGMA_H_MAG, SIGMA_G, LIGHTCURVE_AMPLITUDE_MAG, LIGHTCURVE_PHASE_SLOPE_PER_DEG,
+            sigma_colour,
+        )
+        missing = np.isfinite(magnitude_for_probability) & ~np.isfinite(sigma)
+        if np.any(missing):
+            raise ValueError(f"{int(missing.sum())} pairs have a magnitude but no G or phase "
+                             f"angle for sigma_V, e.g. {table['Name'][np.flatnonzero(missing)[0]]}")
+    else:
+        if not (np.isfinite(sigma_v) and sigma_v > 0):
+            raise ValueError(f"sigma_v must be a positive number or 'model', got {sigma_v!r}")
+        sigma = np.full(n, float(sigma_v))
+
     if m_lim is not None:
         # The header limit is in the image's filter: compare m = V - (V - m). A
         # constant shift leaves the Gaussian width unchanged.
         filter_magnitude = magnitude_for_probability - filter_colour(info.filter_name)
-        p_mag = magnitude_probability(filter_magnitude, m_lim, sigma_v)
+        p_mag = magnitude_probability(filter_magnitude, m_lim, sigma)
     else:
-        p_mag = magnitude_probability(magnitude_for_probability, v_lim, sigma_v)
+        p_mag = magnitude_probability(magnitude_for_probability, v_lim, sigma)
 
+    table["sigma_V"] = sigma * u.mag
+    table["sigma_V"].info.format = ".3g"
     table["P_pos"] = p_pos
     table["P_mag"] = p_mag
     table["P_det"] = p_pos * p_mag

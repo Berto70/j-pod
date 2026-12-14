@@ -235,8 +235,11 @@ def pipeline(
     table["detectable"] = survivors
     limit_text = (f"MAGLIM = {m_lim:.2f} ({info.filter_name})" if m_lim is not None
                   else f"V_lim = {v_lim:.2f}")
+    sigma_values = np.asarray(table["sigma_V"].value)
+    sigma_text = (f"{args.sigmav}" if args.sigmav != "model" or not np.any(np.isfinite(sigma_values))
+                  else f"model, median {np.nanmedian(sigma_values):.2f} mag")
     print(f"{int(survivors.sum())} of {len(table)} objects have P_det >= {args.pmin} "
-          f"({limit_text}, sigma_V = {args.sigmav})")
+          f"({limit_text}, sigma_V = {sigma_text})")
     print(f"Expected number of detections: {np.nansum(table['P_det']):.2f}")
     table.sort("P_det", reverse=True)
     survivors = np.asarray(table["detectable"], dtype=bool)  # in the sorted order

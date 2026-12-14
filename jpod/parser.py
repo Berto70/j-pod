@@ -25,6 +25,16 @@ def resolve_path(path, workdir, default_subdir=None):
         return (workdir / p).resolve()
 
 
+def _sigmav(value: str):
+    """--sigmav: a positive number (mag, the same for every pair) or 'model'."""
+    if value == "model":
+        return value
+    try:
+        return _positive_float(value)
+    except argparse.ArgumentTypeError as exc:
+        raise argparse.ArgumentTypeError("must be a positive number or 'model'") from exc
+
+
 def _positive_float(value: str) -> float:
     """Parse a finite positive CLI value such as the SNR threshold."""
     try:
@@ -88,7 +98,10 @@ def create_parser() -> argparse.ArgumentParser:
         default=5.0,
         help="SNR threshold for the automatic sky-noise limiting magnitude (default: 5)",
     )
-    parser.add_argument("--sigmav", type=float, default=0.5, help="Standard deviation of the magnitude")
+    parser.add_argument("--sigmav", type=_sigmav, default=0.5,
+                        help="Standard deviation (mag) of the predicted magnitude, the same for\n"
+                        + "every pair (default 0.5), or 'model': per pair from H, G, phase angle\n"
+                        + "and lightcurve (SIGMA_H_MAG ... in jpod/config.py)")
     parser.add_argument("--pmin", type=float, default=0.05, help="Minimum detection probability")
     parser.add_argument("--magnify", type=float, default=1.0, help="Magnification factor for the ellipses in the plots")
 

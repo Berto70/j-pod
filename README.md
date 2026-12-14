@@ -304,7 +304,7 @@ command exits with status 1, and `j-pod` refuses the dataset unless
 | `--allow-incomplete-ephemerides` | off | Accept a dataset in which some objects failed to propagate |
 | `--vlim` | 21.5 | Fallback limiting magnitude (V) used when no header `MAGLIM` or automatic estimate is available |
 | `--snr` | 5 | SNR threshold of the automatic sky-noise limiting magnitude |
-| `--sigmav` | 0.5 | Standard deviation (mag) of the predicted asteroid magnitude |
+| `--sigmav` | 0.5 | Standard deviation (mag) of the predicted asteroid magnitude, the same for every pair; or `model` to compute it per pair from the H error, the G error at the pair's phase angle, the lightcurve amplitude and (with `MAGLIM`) the colour spread (`SIGMA_H_MAG`, `SIGMA_G`, `LIGHTCURVE_AMPLITUDE_MAG`, `LIGHTCURVE_PHASE_SLOPE_PER_DEG`, `SIGMA_V_MINUS_FILTER` in `jpod/config.py`). The value used is written in the `sigma_V` column |
 | `--pmin` | 0.05 | `P_det` threshold that defines the `detectable` flag |
 | `--magnify` | 1.0 | Scale factor for the uncertainty ellipses drawn in the plots |
 | `--savefig` | off | Save field, survivor and zoom plots as PNG files |
