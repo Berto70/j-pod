@@ -345,10 +345,19 @@ The limiting magnitude used for `P_mag` is selected in this order:
    without `MAGLIMAP` (written by an older version of the script: the 3″
    depth, which drifts by ~1 mag with seeing) stops the image, or is skipped
    with `--header-only`;
-2. for images identified as V band, a sky-Poisson estimate in a 3″-diameter
-   aperture at the `--snr` threshold, using a header or V50-derived zero
-   point;
-3. the `--vlim` value.
+2. for images identified as V band, the existing sky-Poisson estimate in a
+   3″-diameter aperture, using a header or V50-derived zero point;
+3. for a non-V filter listed in `V_MINUS_FILTER` (currently rSDSS), a limit
+   calculated from the measured pixel noise and a header zero point in a
+   3″-diameter aperture. This uses the pixel noise in the image's native units
+   and does not apply the header `MAGLIM`/`MAGLIMAP` completeness calibration.
+   The zero point must use the same pixel-value convention as the image. The
+   `sigma_sky * sqrt(N_pix)` estimate assumes independent pixel noise;
+4. the `--vlim` value if no applicable automatic estimate is available.
+
+The pixel-noise estimate is not available with `--header-only`, which does not
+measure image pixels. For a resampled/coadded image, correlated pixel noise can
+make `sigma_sky * sqrt(N_pix)` underestimate the aperture noise.
 
 The terminal output states which value was used and, if a step was skipped,
 why.

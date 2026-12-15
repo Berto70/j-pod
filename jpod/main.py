@@ -44,6 +44,7 @@ from .config import (
     resolve_v50_catalog_dir,
 )
 from .photometric_calibration import (
+    calculate_native_limiting_magnitude,
     calculate_limiting_magnitude,
     determine_zero_point,
     is_v_filter,
@@ -144,12 +145,12 @@ def pipeline(
     else:
         print(
             "FWHM unavailable: no usable header value or suitable stellar "
-            "profiles. Continuing without trailing-loss correction and using "
-            "--vlim."
+            "profiles. Continuing without trailing-loss correction."
         )
     # 3.2 Limiting magnitude: the header MAGLIM (image filter) if present; otherwise a
-    #     V-band limit estimated from the image (V filter and a zero point), or --vlim.
+    #     native-filter pixel-noise limit, a V-band estimate, or --vlim.
     m_lim = info.header_lim_mag
+    m_lim_source = "header" if m_lim is not None else None
     v_lim = args.vlim
     if m_lim is not None:
         print(f"Header limiting magnitude: {m_lim:.2f} (filter: {info.filter_name})")
@@ -190,7 +191,8 @@ def pipeline(
                         f"Median sky background: "
                         f"{limiting_magnitude.background_per_pixel:.3f} "
                         f"{limiting_magnitude.background_unit}; sky noise in the "
-                        f"FWHM aperture: {limiting_magnitude.sky_noise_per_second:.3f} "
+                        f"3-arcsec-diameter aperture: "
+                        f"{limiting_magnitude.sky_noise_per_second:.3f} "
                         f"{limiting_magnitude.rate_unit}"
                         f"{gain_note}.",
                         flush=True,
@@ -207,10 +209,42 @@ def pipeline(
                         f"Continuing with --vlim={v_lim:.2f}.",
                         flush=True,
                     )
+            elif info.filter_name in V_MINUS_FILTER:
+                limiting_magnitude = calculate_native_limiting_magnitude(
+                    info,
+                    measurements,
+                    zero_point.value,
+                    args.snr,
+                )
+                if limiting_magnitude.value is not None:
+                    m_lim = limiting_magnitude.value
+                    m_lim_source = "calculated"
+                    print(
+                        f"Measured sky noise: "
+                        f"{limiting_magnitude.sigma_sky_per_pixel:.3f} "
+                        f"{limiting_magnitude.image_unit}/pixel; estimated noise "
+                        f"in the 3-arcsec-diameter aperture: "
+                        f"{limiting_magnitude.sigma_aperture:.3f} "
+                        f"{limiting_magnitude.image_unit}.",
+                        flush=True,
+                    )
+                    print(
+                        f"Calculated {info.filter_name} limit: {m_lim:.2f} "
+                        f"(3-arcsec-diameter aperture, SNR threshold {args.snr:g}); "
+                        "using this value.",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"Automatic {info.filter_name} limit unavailable: "
+                        f"{limiting_magnitude.unavailable_reason}. "
+                        f"Continuing with --vlim={v_lim:.2f}.",
+                        flush=True,
+                    )
             else:
                 print(
-                    f"Automatic V_lim is currently supported only for V-band "
-                    f"images. Continuing with --vlim={v_lim:.2f}.",
+                    f"Automatic native-filter limit is unavailable for "
+                    f"{info.filter_name!r}. Continuing with --vlim={v_lim:.2f}.",
                     flush=True,
                 )
         else:
@@ -231,14 +265,21 @@ def pipeline(
         )
 
     # 5. Combine positional and magnitude probabilities into the final score.
-    add_detection_probability(table, info, v_lim, m_lim, args.sigmav)
+    add_detection_probability(
+        table, info, v_lim, m_lim, args.sigmav, m_lim_source or "header"
+    )
     survivors = np.asarray(table["P_det"], dtype=float) >= args.pmin
     table["detectable"] = survivors
-    if m_lim is not None:
+    if m_lim_source == "header":
         m50_offset = MAGLIM_CALIBRATION[info.header_lim_mag_aperture]["m50_offset_mag"]
         width = MAGLIM_CALIBRATION[info.header_lim_mag_aperture]["width_mag"]
         limit_text = (f"MAGLIM = {m_lim:.2f} ({info.filter_name}, {info.header_lim_mag_aperture}), "
                       f"m50 = {m_lim + m50_offset:.2f}, width {width:.2f}")
+    elif m_lim_source == "calculated":
+        limit_text = (
+            f"calculated {info.filter_name} limit = {m_lim:.2f} "
+            f"(3-arcsec-diameter aperture, SNR {args.snr:g})"
+        )
     else:
         limit_text = f"V_lim = {v_lim:.2f}"
     sigma_values = np.asarray(table["sigma_V"].value)

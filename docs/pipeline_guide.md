@@ -40,7 +40,8 @@ main()
        -> header MAGLIM present: use it as the limit
           otherwise:
             -> determine_zero_point(info, measurements, catalog_dir)
-            -> calculate_limiting_magnitude(...)  [V filter and usable ZP only]
+            -> calculate_limiting_magnitude(...)  [V filter]
+            -> calculate_native_limiting_magnitude(...)  [supported native filter]
        -> compute_trail_length(...), add_trailing_loss(...)  (Section 5)
        -> add_detection_probability(...)                     (Section 6)
        -> plots (--savefig) and CSV                          (Section 7)
@@ -309,44 +310,45 @@ uncertainty estimate.
 The catalog is **not opened** when a usable header zero point is found. The
 image-measurement pass still ran first, as described above.
 
-### 1.5 `calculate_limiting_magnitude()`: background to one V limit
+### 1.5 Automatic limits from image measurements
 
-If the header has no `MAGLIM`, a zero point is available and the filter is
-recognized as V, `pipeline()` calls
-[`calculate_limiting_magnitude()`](../jpod/photometric_calibration.py#L212).
-It takes the median \(B\) of the spatial background map and converts it to a
-background rate \(b\) in the image's native unit per second per pixel. For
-integrated images \(b=B/t_{\rm exp}\); for rate images \(b=B\). Let \(q\) be
-electrons per native image unit: the header gain for ADU/DN, and 1 for
-electrons. The aperture has a fixed 3″ diameter (the convention of the
-J-PLUS/J-VAR depths), so with pixel scale \(s\) [arcsec/pixel] its area is
-\(A_{\rm pix}\), and the sky-only variance in the aperture flux **rate** is:
+If the header has no `MAGLIM`, `pipeline()` obtains a zero point and selects an
+automatic estimator by filter:
+
+- For images identified as V, it keeps the existing
+  [`calculate_limiting_magnitude()`](../jpod/photometric_calibration.py#L212)
+  sky-Poisson calculation. That calculation uses the background level, gain
+  where applicable, exposure time and a 3″ aperture; it expects a rate-based
+  zero point.
+- For a non-V filter listed in `V_MINUS_FILTER` (currently rSDSS), it calls
+  `calculate_native_limiting_magnitude()`. This uses the robust per-pixel noise
+  already measured by `measure_image()` and a 3″-diameter aperture:
 
 \[
-A_{\rm pix} = \pi\left(\frac{1.5''}{s}\right)^{2},
-\qquad
-\sigma_{\rm sky,rate}^{2}
-= \frac{A_{\rm pix}\,b}{q\,t_{\rm exp}},
+N_{\rm pix}=\pi\left(\frac{1.5''}{s}\right)^2,\qquad
+\sigma_{\rm ap}=\sigma_{\rm sky}\sqrt{N_{\rm pix}},
 \]
 \[
-V_{\rm lim}
-= ZP - 2.5\log_{10}\!\left(
-\mathrm{SNR}\,\sigma_{\rm sky,rate}\right).
+m_{\rm lim}=ZP-2.5\log_{10}(\mathrm{SNR}\,\sigma_{\rm ap}).
 \]
 
-This is a sky-Poisson-only model. For ADU/DN, automatic \(V_{\rm lim}\) is
-unavailable if no positive `EGAIN` or `GAIN` is present; the program does not
-assume unit gain. If the image units are unknown, automatic catalog
-calibration and \(V_{\rm lim}\) are unavailable and the user-provided
-`--vlim` remains in effect. The SNR threshold of the `j-pod` command defaults
-to 5 and can be changed with `--snr`. The limit does not depend on the FWHM.
+Here \(s\) is the pixel scale in arcsec/pixel. The header zero point must use
+the same pixel-value convention as the image. The calculation uses measured
+pixel noise and therefore does not separately use `EXPTIME`, `TEXPTIME` or
+gain. The square-root scaling assumes independent pixel noise; on resampled
+coadds, correlated noise can make it underestimate the aperture noise.
 
-The calculated value replaces `args.vlim` for the magnitude-probability
-calculation and plots only if all required conditions succeed. A non-V
-filter, unavailable zero point, invalid background, or other calculation
-failure keeps the user-provided `--vlim` fallback. The filter check is made
-in `pipeline()` even for a header zero point; currently the automatic V limit
-is used only when the image is explicitly recognized as V band.
+The native-filter result is compared with the predicted V after the configured
+filter-colour mixture is applied. It is a directly calculated threshold: it
+does not use `MAGLIMAP`, `MAGLIM_CALIBRATION`, or the header-`MAGLIM` \(m_{50}\)
+offset and width. A header `MAGLIM`, when present, retains precedence and
+continues to use its existing aperture-specific completeness calibration.
+
+If the zero point, image units, or measured noise are unusable—or the filter
+has no configured V-filter colour—J-POD reports why and falls back to
+`--vlim`. `--header-only` still requires a header `MAGLIM`, since it does not
+measure the pixels. The SNR threshold defaults to 5 and can be changed with
+`--snr`.
 
 ### 1.6 Which functions do what?
 
@@ -359,7 +361,8 @@ is used only when the image is explicitly recognized as V band.
 | `measure_image()` | [`image_analysis.py`](../jpod/image_analysis.py#L46) | Estimates background/noise, FWHM, candidate star profiles, and aperture fluxes. |
 | `determine_zero_point()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L46) | Returns a header zero point or calculates one from V50 matches (only without `MAGLIM`). |
 | `calculate_limiting_magnitude()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L212) | Turns unit-aware background, gain, exposure, zero point, 3″ aperture and SNR into \(V_{\rm lim}\). |
-| `add_detection_probability()` | [`detection.py`](../jpod/detection.py#L81) | Uses the selected limit (`MAGLIM` or \(V_{\rm lim}\)) to compute magnitude and combined detection probabilities. |
+| `calculate_native_limiting_magnitude()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py) | Turns measured pixel noise, a matching header zero point, 3″ aperture and SNR into a native-filter limit. |
+| `add_detection_probability()` | [`detection.py`](../jpod/detection.py#L176) | Uses the selected limit (`MAGLIM`, a native-filter limit, or \(V_{\rm lim}\)) to compute magnitude and combined detection probabilities. |
 
 For the detailed operations inside `measure_image()` and the V50 reader/matcher,
 see [Appendix A](#appendix-a-photometry-code-walkthrough).
@@ -819,9 +822,11 @@ photometry-specific portion of `pipeline()` has three distinct products:
    FWHM, and measured stars.
 2. `determine_zero_point()` produces either a header/catalog zero point or a
    reason it could not do so.
-3. If the image filter is recognized as V and the zero point is available,
-   `calculate_limiting_magnitude()` produces an automatic V limit. Otherwise
-   the configured `--vlim` remains the value used downstream.
+3. If the image filter is recognized as V, `calculate_limiting_magnitude()`
+   produces an automatic V limit. For a non-V filter with a configured colour,
+   `calculate_native_limiting_magnitude()` can produce a native-filter limit
+   from measured pixel noise and a header zero point. Otherwise the configured
+   `--vlim` remains the value used downstream.
 
 The image-analysis pass is shared, but the result objects remain conceptually
 different: measured pixel/stars data are not themselves a calibration, and a
@@ -1087,50 +1092,32 @@ stars and the number of catalog cells. Its accuracy still depends on correct
 WCS, usable star profiles, valid catalog magnitudes, filter agreement, and
 the aperture/flux convention.
 
-### A.7 Turning measurements into `V_lim`
+### A.7 Turning image measurements into limits
 
-[`calculate_limiting_magnitude()`](../jpod/photometric_calibration.py#L212)
-checks that exposure time, zero point, SNR, recognized image units, and
-positive finite background are available (the FWHM is not needed: the
-aperture is fixed in arcseconds). The catalog-derived zero point
-uses the native image-unit flux per second: integrated-image aperture flux is
-divided by exposure time, while a rate image's aperture flux is already a
-rate. Header zero points retain the same per-second-flux interpretation.
+For V images, [`calculate_limiting_magnitude()`](../jpod/photometric_calibration.py#L212)
+continues to use the sky-Poisson model described in Section 1.5, including its
+rate-based zero-point convention.
 
-The median of the background map \(B\) is converted to a per-second
-background \(b\) per pixel: \(b=B/t_{\rm exp}\) for integrated images, and
-\(b=B\) for images whose BUNIT is already a rate. Let \(q\) be electrons per
-native image unit: the header gain for ADU/DN, and 1 for electrons. With a
-3″-diameter aperture and pixel scale \(s\) [arcsec/pixel], the
-limiting-magnitude calculation is:
+For supported non-V filters, `calculate_native_limiting_magnitude()` uses
+`measurements.noise`, the robust MAD estimate of the background-subtracted
+pixel values produced by `measure_image()`. With pixel scale \(s\)
+[arcsec/pixel], the 3″ aperture area and aperture noise are
+\(N_{\rm pix}=\pi(1.5''/s)^2\) and
+\(\sigma_{\rm ap}=\sigma_{\rm sky}\sqrt{N_{\rm pix}}\). The native-filter
+limit is \(ZP-2.5\log_{10}(\mathrm{SNR}\,\sigma_{\rm ap})\). This requires
+the header zero point to match the image pixel-value convention; the code
+does not normalize the measured noise using either exposure-time card. It
+requires recognized image units and positive finite pixel noise, but not a
+gain or an exposure time.
 
-\[
-A_{\rm pix}=\pi\left(\frac{1.5''}{s}\right)^{2},\qquad
-\sigma_{\rm sky,rate}^{2}
-=\frac{A_{\rm pix}\,b}{q\,t_{\rm exp}}.
-\]
+The estimator assumes independent pixel noise. It may underestimate the
+aperture noise in a resampled coadd with correlated pixels; direct
+blank-aperture measurements would be needed to measure that effect. It also
+does not make an aperture correction or calibrate a 50%-completeness curve.
 
-\[
-V_{\rm lim}
-=ZP-2.5\log_{10}
-\left(\mathrm{SNR}\,\sigma_{\rm sky,rate}\right).
-\]
-
-This yields the same rate-based limit for the four supported cases:
-integrated ADU/DN, integrated electrons, ADU/DN per second, and electrons per
-second. ADU/DN requires a positive `EGAIN` or `GAIN`; electron data do not
-apply gain. Generic counts, missing unit clues, or conflicting clues make
-automatic catalog calibration and \(V_{\rm lim}\) unavailable. The pipeline
-continues with the user-provided `--vlim`. It also does not include read
-noise, dark noise, source shot noise, an aperture correction between the
-FWHM-radius calibration aperture and the 3″ limit aperture, or
-background-estimation uncertainty. Those are explicit limitations, not
-hidden corrections.
-
-Finally, `pipeline()` passes the calculated `v_lim` rather than `args.vlim` to
-[`add_detection_probability()`](../jpod/detection.py#L81) and the plot
-functions. That function computes \(P_{\rm mag}\) from the asteroid's
-trail-adjusted predicted V and the selected image limit. When the header has
-`MAGLIM`, none of this section runs: `MAGLIM` is passed instead and the
-colour offset of Section 6 is applied. The current model treats the limit as
-exact; uncertainty propagation is future work.
+`pipeline()` passes the resulting native-filter limit to
+[`add_detection_probability()`](../jpod/detection.py#L176), which applies the
+configured V-filter colours and compares against that threshold without the
+header-MAGLIM \(m_{50}\) calibration. A header `MAGLIM`, when present, takes
+precedence and continues to use its `MAGLIMAP` calibration. If no applicable
+automatic limit can be calculated, `--vlim` remains the fallback.

@@ -37,3 +37,10 @@ jpod/propagator/designation_map.parquet
 # profiler output
 profile.out
 *.prof
+
+# Local Python environment and generated data/results
+/.venv/
+/catalog/
+/ephemerides/
+/output/
+/summary/

@@ -1,4 +1,4 @@
-"""Determine a count-rate photometric zero point from FITS images and V50."""
+"""Resolve header zero points and derive V-band calibration from V50."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +43,18 @@ class LimitingMagnitudeResult:
     unavailable_reason: str | None = None
 
 
+@dataclass(frozen=True)
+class NativeLimitingMagnitudeResult:
+    """A native-filter limit measured from pixel noise in a fixed aperture."""
+
+    value: float | None
+    sigma_sky_per_pixel: float | None = None
+    sigma_aperture: float | None = None
+    aperture_area_pixels: float | None = None
+    image_unit: str | None = None
+    unavailable_reason: str | None = None
+
+
 def determine_zero_point(
     image_info: ImageInfo,
     measurements: ImageMeasurements | None,
@@ -50,9 +62,10 @@ def determine_zero_point(
 ) -> ZeroPointResult:
     """Use a header zero point, or derive one by matching image stars to V50.
 
-    The returned zero point uses the convention ``m = ZP - 2.5 log10(rate)``,
-    where ``rate`` is the background-subtracted aperture flux per second.
-    An unavailable result includes the reason so the caller can report it.
+    Header zero points are returned as written; callers must use the matching
+    image-unit or count-rate convention. A V50-derived zero point uses
+    background-subtracted flux per second. An unavailable result includes the
+    reason so the caller can report it.
     """
     header_points = dict(image_info.header_zero_points)
     if "ZP" in header_points:
@@ -283,6 +296,66 @@ def calculate_limiting_magnitude(
         f"{data_unit}/s",
         aperture_area,
         gain,
+    )
+
+
+def calculate_native_limiting_magnitude(
+    image_info: ImageInfo,
+    measurements: ImageMeasurements,
+    zero_point: float,
+    snr_threshold: float = 5.0,
+) -> NativeLimitingMagnitudeResult:
+    """Estimate a native-filter limit from pixel noise in a 3″-diameter aperture.
+
+    The header zero point must use the same pixel-value convention as the image.
+    Independent pixel noise is assumed when scaling by the square root of the
+    aperture area.
+    """
+    if not np.isfinite(zero_point):
+        return NativeLimitingMagnitudeResult(
+            None, unavailable_reason="zero point must be finite"
+        )
+    if not np.isfinite(snr_threshold) or snr_threshold <= 0:
+        return NativeLimitingMagnitudeResult(
+            None, unavailable_reason="SNR threshold must be positive"
+        )
+    if image_info.image_unit_kind == "unknown":
+        return NativeLimitingMagnitudeResult(
+            None,
+            unavailable_reason=(
+                f"image units are ambiguous: {image_info.image_unit_reason}"
+            ),
+        )
+    if (
+        not np.isfinite(image_info.pixel_scale)
+        or image_info.pixel_scale <= 0
+    ):
+        return NativeLimitingMagnitudeResult(
+            None, unavailable_reason="pixel scale must be positive"
+        )
+
+    sigma_sky_per_pixel = float(measurements.noise)
+    if not np.isfinite(sigma_sky_per_pixel) or sigma_sky_per_pixel <= 0:
+        return NativeLimitingMagnitudeResult(
+            None, unavailable_reason="measured sky noise must be positive and finite"
+        )
+
+    aperture_area_pixels = float(
+        np.pi * (1.5 / image_info.pixel_scale) ** 2
+    )
+    sigma_aperture = sigma_sky_per_pixel * np.sqrt(aperture_area_pixels)
+    magnitude = float(
+        zero_point - 2.5 * np.log10(snr_threshold * sigma_aperture)
+    )
+    image_unit = _image_unit_label(image_info.image_unit_kind)
+    if image_info.image_unit_kind.endswith("_per_second"):
+        image_unit = f"{image_unit}/s"
+    return NativeLimitingMagnitudeResult(
+        magnitude,
+        sigma_sky_per_pixel,
+        float(sigma_aperture),
+        aperture_area_pixels,
+        image_unit,
     )
 
 

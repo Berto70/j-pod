@@ -90,13 +90,13 @@ def create_parser() -> argparse.ArgumentParser:
         "--vlim",
         type=float,
         default=21.5,
-        help="Fallback limiting magnitude if an automatic V-band estimate is unavailable",
+        help="Fallback limiting magnitude if no supported automatic estimate is available",
     )
     parser.add_argument(
         "--snr",
         type=_positive_float,
         default=5.0,
-        help="SNR threshold for the automatic sky-noise limiting magnitude (default: 5)",
+        help="SNR threshold for automatic sky-noise limits (default: 5)",
     )
     parser.add_argument("--sigmav", type=_sigmav, default=0.5,
                         help="Standard deviation (mag) of the predicted magnitude, the same for\n"

@@ -173,21 +173,25 @@ def _plain(column):
     return np.ma.filled(np.ma.asarray(values, dtype=float), np.nan)
 
 
-def add_detection_probability(table, info, v_lim, m_lim, sigma_v):
+def add_detection_probability(
+    table, info, v_lim, m_lim, sigma_v, m_lim_source="header"
+):
     """Add the columns sigma_V, P_pos, P_mag and P_det.
 
     sigma_v is the standard deviation [mag] of the predicted magnitude, the same
     for every pair, or "model" for predicted_magnitude_sigma() per pair (needs
-    the G and phase_angle columns; adds the colour spread SIGMA_V_MINUS_FILTER of
-    the image's filter when comparing with MAGLIM).
+    the G and phase_angle columns; adds the colour spread SIGMA_V_MINUS_FILTER
+    when comparing with a native-filter limit).
 
     The table needs x_pix, y_pix and x_pix_end, y_pix_end (positions at the
     start and end of the exposure, from filter_in_image), the 3-sigma ellipse
     (SMAA_3sigma, SMIA_3sigma, ellipse_angle), V and V_trailing. P_pos is the
     probability of being inside the image at both times. P_mag uses V_trailing,
-    or V where V_trailing is NaN (no FWHM). It is compared with the header
-    limit m_lim (in the image's filter, after the V - filter colour) or,
-    without one, with the V-band limit v_lim. Objects with unknown V get NaN in P_mag and P_det.
+    or V where V_trailing is NaN (no FWHM). It is compared with m_lim in the
+    image's filter or, without one, with the
+    V-band limit v_lim. Header MAGLIM uses its aperture completeness calibration;
+    a pixel-noise limit uses a direct threshold without that calibration.
+    Objects with unknown V get NaN in P_mag and P_det.
     """
     scale = info.pixel_scale
     n = len(table)
@@ -239,15 +243,29 @@ def add_detection_probability(table, info, v_lim, m_lim, sigma_v):
         sigma = np.full(n, float(sigma_v))
 
     if m_lim is not None:
-        # The header limit is in the image's filter: compare m = V - (V - m), with
-        # the colour of each taxonomic complex, and average over the complexes.
+        # Compare the predicted V with the image-filter magnitude for each
+        # taxonomic complex, then average the resulting probabilities.
         colours, fractions = filter_colours(info.filter_name, V_MINUS_FILTER, TAXON_FRACTIONS)
-        # Detection efficiency: logistic of width w around m50 = MAGLIM + offset,
-        # averaged over the Gaussian error of the prediction (probit approximation).
-        m50_offset, width = maglim_calibration(info.header_lim_mag_aperture)
-        total_sigma = np.hypot(LOGISTIC_TO_PROBIT * width, sigma)
-        p_mag = mixture_magnitude_probability(magnitude_for_probability, m_lim + m50_offset,
-                                              total_sigma, colours, fractions)
+        if m_lim_source == "header":
+            # Header MAGLIM: apply the aperture-specific completeness calibration.
+            m50_offset, width = maglim_calibration(info.header_lim_mag_aperture)
+            total_sigma = np.hypot(LOGISTIC_TO_PROBIT * width, sigma)
+            p_mag = mixture_magnitude_probability(
+                magnitude_for_probability,
+                m_lim + m50_offset,
+                total_sigma,
+                colours,
+                fractions,
+            )
+        elif m_lim_source == "calculated":
+            # Pixel-noise limit: use the threshold directly, without m50 calibration.
+            p_mag = mixture_magnitude_probability(
+                magnitude_for_probability, m_lim, sigma, colours, fractions
+            )
+        else:
+            raise ValueError(
+                f"unsupported native-filter limit source: {m_lim_source!r}"
+            )
     else:
         p_mag = magnitude_probability(magnitude_for_probability, v_lim, sigma)
 
