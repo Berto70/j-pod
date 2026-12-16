@@ -6,7 +6,9 @@
 
 Reads every <image>_results.csv in --tables and writes to --out:
 
-* all_pairs.csv   every object-image row, with an "image" column
+* all_pairs.csv   every object-image row, with an "image" column (and the
+                  image conditions FWHM, exptime, trail_duration, m_lim, m50,
+                  m_lim_source that j-pod writes in each table)
 * per_object.csv  per NEA: number of images, expected detections (sum of
                   P_det), largest P_det, and P(at least one detection) =
                   1 - prod(1 - P_det), which assumes the images are independent
@@ -42,6 +44,9 @@ def load_run(tables_dir, exclude):
         # otherwise parse 66391 as an integer, and groupby would split that object
         # in two (one row per type) in per_object.csv.
         table = pd.read_csv(path, dtype={"Name": str})
+        # Tables written before the column was dropped from OUTPUT_COLUMNS
+        # still have the orbit source; it is not useful in all_pairs.csv.
+        table = table.drop(columns=["source"], errors="ignore")
         table.insert(0, "image", image)
         parts.append(table)
     pairs = pd.concat(parts, ignore_index=True)

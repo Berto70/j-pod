@@ -17,12 +17,19 @@ MARGIN = 5 * u.arcmin
 
 # Columns of the results table, in this order
 OUTPUT_COLUMNS = [
-    "Name", "class", "sub-class", "source",
+    "Name", "class", "sub-class",
     "RA", "DEC", "RA_end", "DEC_end", "V", "V_trailing", "H", "G",
     "r_helio", "delta", "phase_angle",
     "RA_cosdec_rate", "DEC_rate", "sky_speed",
     "trail_length", "trail_length [px]", "trail_length / FWHM",
     "trailing_loss",
+    # Image conditions, the same on every row of an image (for analysis in
+    # j-pod-summary's all_pairs.csv): the FWHM used for the trailing loss, the
+    # header exposure time, the duration used for the trail length, and the
+    # limiting magnitude before and after the completeness calibration (m50,
+    # what P_mag uses). See main.add_image_conditions.
+    "FWHM", "FWHM [px]", "exptime", "trail_duration",
+    "m_lim", "m50", "m_lim_source",
     "SMAA_3sigma", "SMIA_3sigma", "LOV_PA", "ellipse_angle",
     "sigma_V", "P_pos", "P_mag", "P_det", "detectable",
 ]

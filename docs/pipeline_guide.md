@@ -622,7 +622,16 @@ With `--savefig`, the pipeline saves candidate and survivor plots, and zoom
 plots of the designations in `ZOOM_OBJECTS`, to `<output_dir>/plots/`. It
 then writes the compact CSV selection from `OUTPUT_COLUMNS` in
 `jpod/config.py` (which includes `G`, `r_helio`, `delta` and `phase_angle`)
-to `<output_dir>/tables/<image>_results.csv`. Columns with a unit get it in
+to `<output_dir>/tables/<image>_results.csv`. Each row also carries its
+image's conditions, for analysis of the detections (`add_image_conditions` in
+`jpod/main.py`): `FWHM` (arcsec) and `FWHM [px]`, the FWHM used for the
+trailing loss; `exptime`, the header exposure time; `trail_duration`, the
+duration used for the trail length; `m_lim`, the limiting magnitude as given
+(header `MAGLIM` or the calculated native-filter limit, in the image's
+filter, otherwise the V-band limit); `m50`, the corrected limit that `P_mag`
+compares with (`m_lim` plus the `MAGLIM_CALIBRATION` offset of its aperture;
+a V-band limit is used as is); and `m_lim_source` (`header`, `calculated` or
+`V`). The orbit `source` column is not written. Columns with a unit get it in
 brackets in the CSV header (for example `V [mag]`, `SMAA_3sigma [arcsec]`).
 Other in-memory columns (pixel positions) are omitted from the CSV to keep it
 readable.
@@ -655,7 +664,8 @@ j-pod -d /data/jvar/ -e ephemerides/nea_ephemerides.parquet -j 3 --header-only \
 ## 8. Summarize a run (`j-pod-summary`)
 
 [`summarize.py`](../jpod/summarize.py) reads every `<image>_results.csv` of a
-run and writes `all_pairs.csv` (every row, with an `image` column),
+run and writes `all_pairs.csv` (every row, with an `image` column and the
+image conditions of Section 7; a `source` column in older tables is dropped),
 `per_object.csv` and `per_image.csv`. Per NEA it gives the number of images,
 the expected number of detections (sum of `P_det`), the largest `P_det`, and
 the probability of at least one detection, 1 − ∏(1 − `P_det`), which assumes

@@ -395,7 +395,10 @@ j-pod-summary --tables output/tables --compare output_v2/tables \
 
 It writes to `--out`:
 
-- `all_pairs.csv`: every object-image row, with an `image` column;
+- `all_pairs.csv`: every object-image row, with an `image` column and the
+  image's conditions (`FWHM`, `exptime`, `trail_duration`, `m_lim`, the
+  corrected limit `m50` and `m_lim_source`) beside the trail length,
+  trailing loss and phase angle;
 - `per_object.csv`: per NEA, the number of images, the expected detections
   (sum of `P_det`), the largest `P_det`, and P(at least one detection) =
   1 − ∏(1 − `P_det`), which assumes the images are independent;
