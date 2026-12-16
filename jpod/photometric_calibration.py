@@ -53,6 +53,10 @@ class NativeLimitingMagnitudeResult:
     aperture_area_pixels: float | None = None
     image_unit: str | None = None
     unavailable_reason: str | None = None
+    # MAGLIM_CALIBRATION key of the aperture (MAGLIMAP convention), and the
+    # FWHM [px] that sized it.
+    aperture: str | None = None
+    fwhm_pixels: float | None = None
 
 
 def determine_zero_point(
@@ -305,7 +309,18 @@ def calculate_native_limiting_magnitude(
     zero_point: float,
     snr_threshold: float = 5.0,
 ) -> NativeLimitingMagnitudeResult:
-    """Estimate a native-filter limit from pixel noise in a 3″-diameter aperture.
+    """Estimate a native-filter limit from pixel noise in a 2×FWHM-diameter aperture.
+
+    The same depth as the J-VAR/J-PLUS header MAGLIM (dept2fwhm, MAGLIMAP
+    "2FWHM"), so that the caller can apply MAGLIM_CALIBRATION["2FWHM"]:
+    m = ZP - 2.5 log10(SNR sigma_pix sqrt(N_pix)), N_pix = pi FWHM^2.
+
+    The FWHM is the header's (image_info.header_fwhm, e.g. OAJ PRO FWHMSEXT),
+    never the one measured from stars: on 60 J-VAR rSDSS frames the measured
+    FWHM has a floor near 1.55" and is 1.5-2.1 times FWHMSEXT below 1.4", which
+    makes the limit ~0.5 mag too bright, while the header FWHM reproduces MAGLIM
+    to -0.038 mag (robust sigma 0.008) at 0.8-4.0" (validation/check_native_limit.py,
+    16 Dec 2026). Without a header FWHM the limit is unavailable.
 
     The header zero point must use the same pixel-value convention as the image.
     Independent pixel noise is assumed when scaling by the square root of the
@@ -340,9 +355,21 @@ def calculate_native_limiting_magnitude(
             None, unavailable_reason="measured sky noise must be positive and finite"
         )
 
-    aperture_area_pixels = float(
-        np.pi * (1.5 / image_info.pixel_scale) ** 2
-    )
+    if image_info.header_fwhm is None:
+        return NativeLimitingMagnitudeResult(
+            None,
+            unavailable_reason=(
+                "no header FWHM: the 2xFWHM aperture uses the header value only "
+                "(the FWHM measured from stars is biased high in good seeing)"
+            ),
+        )
+    fwhm_pixels = float(image_info.header_fwhm)
+    if not np.isfinite(fwhm_pixels) or fwhm_pixels <= 0:
+        raise ValueError(
+            f"header FWHM must be a positive finite value in pixels, got {fwhm_pixels}"
+        )
+    # Diameter 2 FWHM -> radius FWHM.
+    aperture_area_pixels = float(np.pi * fwhm_pixels**2)
     sigma_aperture = sigma_sky_per_pixel * np.sqrt(aperture_area_pixels)
     magnitude = float(
         zero_point - 2.5 * np.log10(snr_threshold * sigma_aperture)
@@ -356,6 +383,8 @@ def calculate_native_limiting_magnitude(
         float(sigma_aperture),
         aperture_area_pixels,
         image_unit,
+        aperture="2FWHM",
+        fwhm_pixels=fwhm_pixels,
     )
 
 

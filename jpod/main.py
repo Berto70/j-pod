@@ -33,6 +33,7 @@ from .parser import create_parser, resolve_path
 from .config import (
     DATE_OBS,
     MAGLIM_CALIBRATION,
+    NATIVE_LIMIT_SNR,
     OBSCODES_JSON,
     OUTPUT_COLUMNS,
     TIME_REFERENCE,
@@ -151,6 +152,7 @@ def pipeline(
     #     native-filter pixel-noise limit, a V-band estimate, or --vlim.
     m_lim = info.header_lim_mag
     m_lim_source = "header" if m_lim is not None else None
+    m_lim_aperture = info.header_lim_mag_aperture if m_lim is not None else None
     v_lim = args.vlim
     if m_lim is not None:
         print(f"Header limiting magnitude: {m_lim:.2f} (filter: {info.filter_name})")
@@ -210,28 +212,32 @@ def pipeline(
                         flush=True,
                     )
             elif info.filter_name in V_MINUS_FILTER:
+                # 5 sigma in a 2xFWHM aperture (header FWHM), like dept2fwhm, so
+                # that MAGLIM_CALIBRATION applies (config.NATIVE_LIMIT_SNR).
                 limiting_magnitude = calculate_native_limiting_magnitude(
                     info,
                     measurements,
                     zero_point.value,
-                    args.snr,
+                    NATIVE_LIMIT_SNR,
                 )
                 if limiting_magnitude.value is not None:
                     m_lim = limiting_magnitude.value
                     m_lim_source = "calculated"
+                    m_lim_aperture = limiting_magnitude.aperture
                     print(
                         f"Measured sky noise: "
                         f"{limiting_magnitude.sigma_sky_per_pixel:.3f} "
                         f"{limiting_magnitude.image_unit}/pixel; estimated noise "
-                        f"in the 3-arcsec-diameter aperture: "
+                        f"in the 2xFWHM-diameter aperture (header FWHM "
+                        f"{limiting_magnitude.fwhm_pixels:.2f} pixels): "
                         f"{limiting_magnitude.sigma_aperture:.3f} "
                         f"{limiting_magnitude.image_unit}.",
                         flush=True,
                     )
                     print(
                         f"Calculated {info.filter_name} limit: {m_lim:.2f} "
-                        f"(3-arcsec-diameter aperture, SNR threshold {args.snr:g}); "
-                        "using this value.",
+                        f"({m_lim_aperture} aperture, SNR {NATIVE_LIMIT_SNR:g}); "
+                        "using this value with MAGLIM_CALIBRATION.",
                         flush=True,
                     )
                 else:
@@ -266,7 +272,7 @@ def pipeline(
 
     # 5. Combine positional and magnitude probabilities into the final score.
     add_detection_probability(
-        table, info, v_lim, m_lim, args.sigmav, m_lim_source or "header"
+        table, info, v_lim, m_lim, args.sigmav, m_lim_source or "header", m_lim_aperture
     )
     survivors = np.asarray(table["P_det"], dtype=float) >= args.pmin
     table["detectable"] = survivors
@@ -276,9 +282,12 @@ def pipeline(
         limit_text = (f"MAGLIM = {m_lim:.2f} ({info.filter_name}, {info.header_lim_mag_aperture}), "
                       f"m50 = {m_lim + m50_offset:.2f}, width {width:.2f}")
     elif m_lim_source == "calculated":
+        m50_offset = MAGLIM_CALIBRATION[m_lim_aperture]["m50_offset_mag"]
+        width = MAGLIM_CALIBRATION[m_lim_aperture]["width_mag"]
         limit_text = (
             f"calculated {info.filter_name} limit = {m_lim:.2f} "
-            f"(3-arcsec-diameter aperture, SNR {args.snr:g})"
+            f"({m_lim_aperture}, SNR {NATIVE_LIMIT_SNR:g}), m50 = {m_lim + m50_offset:.2f}, "
+            f"width {width:.2f}"
         )
     else:
         limit_text = f"V_lim = {v_lim:.2f}"

@@ -174,7 +174,7 @@ def _plain(column):
 
 
 def add_detection_probability(
-    table, info, v_lim, m_lim, sigma_v, m_lim_source="header"
+    table, info, v_lim, m_lim, sigma_v, m_lim_source="header", m_lim_aperture=None
 ):
     """Add the columns sigma_V, P_pos, P_mag and P_det.
 
@@ -189,8 +189,10 @@ def add_detection_probability(
     probability of being inside the image at both times. P_mag uses V_trailing,
     or V where V_trailing is NaN (no FWHM). It is compared with m_lim in the
     image's filter or, without one, with the
-    V-band limit v_lim. Header MAGLIM uses its aperture completeness calibration;
-    a pixel-noise limit uses a direct threshold without that calibration.
+    V-band limit v_lim. Both a header MAGLIM (m_lim_source "header", aperture
+    from MAGLIMAP) and a limit computed from pixel noise ("calculated", aperture
+    m_lim_aperture, e.g. "2FWHM") use the aperture's completeness calibration
+    MAGLIM_CALIBRATION.
     Objects with unknown V get NaN in P_mag and P_det.
     """
     scale = info.pixel_scale
@@ -247,25 +249,25 @@ def add_detection_probability(
         # taxonomic complex, then average the resulting probabilities.
         colours, fractions = filter_colours(info.filter_name, V_MINUS_FILTER, TAXON_FRACTIONS)
         if m_lim_source == "header":
-            # Header MAGLIM: apply the aperture-specific completeness calibration.
-            m50_offset, width = maglim_calibration(info.header_lim_mag_aperture)
-            total_sigma = np.hypot(LOGISTIC_TO_PROBIT * width, sigma)
-            p_mag = mixture_magnitude_probability(
-                magnitude_for_probability,
-                m_lim + m50_offset,
-                total_sigma,
-                colours,
-                fractions,
-            )
+            aperture = info.header_lim_mag_aperture
         elif m_lim_source == "calculated":
-            # Pixel-noise limit: use the threshold directly, without m50 calibration.
-            p_mag = mixture_magnitude_probability(
-                magnitude_for_probability, m_lim, sigma, colours, fractions
-            )
+            if m_lim_aperture is None:
+                raise ValueError("a calculated limit needs its aperture (m_lim_aperture)")
+            aperture = m_lim_aperture
         else:
             raise ValueError(
                 f"unsupported native-filter limit source: {m_lim_source!r}"
             )
+        # Apply the aperture-specific completeness calibration (m50, width).
+        m50_offset, width = maglim_calibration(aperture)
+        total_sigma = np.hypot(LOGISTIC_TO_PROBIT * width, sigma)
+        p_mag = mixture_magnitude_probability(
+            magnitude_for_probability,
+            m_lim + m50_offset,
+            total_sigma,
+            colours,
+            fractions,
+        )
     else:
         p_mag = magnitude_probability(magnitude_for_probability, v_lim, sigma)
 

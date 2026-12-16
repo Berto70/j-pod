@@ -176,6 +176,20 @@ TAXON_FRACTIONS = {"S": 0.66, "C": 0.23, "other": 0.11}
 MAGLIM_CALIBRATION = {
     "2FWHM": {"m50_offset_mag": 0.18, "width_mag": 0.18},
 }
+# Images without MAGLIM, in a filter of V_MINUS_FILTER, in full runs (not
+# --header-only): photometric_calibration.calculate_native_limiting_magnitude
+# computes the same depth as dept2fwhm from the image's pixel noise, its zero
+# point and the HEADER FWHM (5 sigma in a 2xFWHM-diameter aperture), and P_mag
+# applies MAGLIM_CALIBRATION["2FWHM"] to it as to a header MAGLIM. Checked on
+# 60 J-VAR rSDSS frames that have MAGLIM (FWHM 0.81-4.04", 16 Dec 2026,
+# validation/check_native_limit.py): computed - MAGLIM = -0.038 mag, robust
+# sigma 0.008, slope -0.003 mag/arcsec. A 3" aperture (commit 65c38bf) drifts
+# instead by +0.58 mag/arcsec, like MAG3ARC. The -0.038 (j-pod's MAD pixel
+# noise is ~3.5 % above CEFCA's sky noise) is not corrected: small next to the
+# width 0.18 and measured on J-VAR frames only.
+# NATIVE_LIMIT_SNR is the SNR of the depth that MAGLIM_CALIBRATION["2FWHM"] was
+# calibrated on (dept2fwhm is 5 sigma); --snr does not change it.
+NATIVE_LIMIT_SNR = 5.0
 LOGISTIC_TO_PROBIT = 1.702
 
 # Uncertainty of the predicted magnitude, per object-image pair (used by P_mag

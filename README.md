@@ -348,9 +348,13 @@ The limiting magnitude used for `P_mag` is selected in this order:
 2. for images identified as V band, the existing sky-Poisson estimate in a
    3″-diameter aperture, using a header or V50-derived zero point;
 3. for a non-V filter listed in `V_MINUS_FILTER` (currently rSDSS), a limit
-   calculated from the measured pixel noise and a header zero point in a
-   3″-diameter aperture. This uses the pixel noise in the image's native units
-   and does not apply the header `MAGLIM`/`MAGLIMAP` completeness calibration.
+   calculated like `dept2fwhm`: 5σ of the measured pixel noise in a
+   2×FWHM-diameter aperture, with the header FWHM and a header zero point. It
+   gets the same completeness calibration as a `MAGLIM` with `MAGLIMAP = 2FWHM`
+   (`MAGLIM_CALIBRATION`). On 60 J-VAR frames with `MAGLIM` it reproduces
+   `MAGLIM` to −0.04 mag (σ 0.01) at 0.8–4.0″ seeing
+   (`validation/check_native_limit.py`). Without a header FWHM it is
+   unavailable: the FWHM measured from stars is biased high in good seeing.
    The zero point must use the same pixel-value convention as the image. The
    `sigma_sky * sqrt(N_pix)` estimate assumes independent pixel noise;
 4. the `--vlim` value if no applicable automatic estimate is available.

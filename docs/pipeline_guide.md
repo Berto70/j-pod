@@ -322,27 +322,37 @@ automatic estimator by filter:
   zero point.
 - For a non-V filter listed in `V_MINUS_FILTER` (currently rSDSS), it calls
   `calculate_native_limiting_magnitude()`. This uses the robust per-pixel noise
-  already measured by `measure_image()` and a 3″-diameter aperture:
+  already measured by `measure_image()` and a 2×FWHM-diameter aperture, the
+  aperture of the header `MAGLIM` (`dept2fwhm`):
 
 \[
-N_{\rm pix}=\pi\left(\frac{1.5''}{s}\right)^2,\qquad
+N_{\rm pix}=\pi\,\mathrm{FWHM}_{\rm px}^2,\qquad
 \sigma_{\rm ap}=\sigma_{\rm sky}\sqrt{N_{\rm pix}},
 \]
 \[
-m_{\rm lim}=ZP-2.5\log_{10}(\mathrm{SNR}\,\sigma_{\rm ap}).
+m_{\rm lim}=ZP-2.5\log_{10}(\mathrm{SNR}\,\sigma_{\rm ap}),\qquad \mathrm{SNR}=5.
 \]
 
-Here \(s\) is the pixel scale in arcsec/pixel. The header zero point must use
+Here \(\mathrm{FWHM}_{\rm px}\) is the header FWHM in pixels (`OAJ PRO
+FWHMSEXT` for OAJ images); without one the limit is unavailable. The FWHM
+measured from stars is not used: on 60 J-VAR rSDSS frames it has a floor near
+1.55″ and is 1.5–2.1 times `FWHMSEXT` below 1.4″, which would make the limit
+~0.5 mag too bright. The SNR is `NATIVE_LIMIT_SNR` (5), not `--snr`, because the
+calibration below is for a 5σ depth. The header zero point must use
 the same pixel-value convention as the image. The calculation uses measured
 pixel noise and therefore does not separately use `EXPTIME`, `TEXPTIME` or
 gain. The square-root scaling assumes independent pixel noise; on resampled
 coadds, correlated noise can make it underestimate the aperture noise.
 
 The native-filter result is compared with the predicted V after the configured
-filter-colour mixture is applied. It is a directly calculated threshold: it
-does not use `MAGLIMAP`, `MAGLIM_CALIBRATION`, or the header-`MAGLIM` \(m_{50}\)
-offset and width. A header `MAGLIM`, when present, retains precedence and
-continues to use its existing aperture-specific completeness calibration.
+filter-colour mixture is applied, with the completeness calibration of a
+`MAGLIM` with `MAGLIMAP = 2FWHM`: \(m_{50}=m_{\rm lim}+0.18\), width 0.18
+(`MAGLIM_CALIBRATION["2FWHM"]`). On 60 J-VAR rSDSS frames that have `MAGLIM`
+(FWHM 0.81–4.04″), the calculated limit minus `MAGLIM` is −0.038 mag (robust
+σ 0.008), with a slope of −0.003 mag/arcsec against FWHM
+(`validation/check_native_limit.py`). The 3″ aperture used before drifted by
++0.58 mag/arcsec, like `MAG3ARC`. A header `MAGLIM`, when present, retains
+precedence.
 
 If the zero point, image units, or measured noise are unusable—or the filter
 has no configured V-filter colour—J-POD reports why and falls back to
@@ -361,7 +371,7 @@ measure the pixels. The SNR threshold defaults to 5 and can be changed with
 | `measure_image()` | [`image_analysis.py`](../jpod/image_analysis.py#L46) | Estimates background/noise, FWHM, candidate star profiles, and aperture fluxes. |
 | `determine_zero_point()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L46) | Returns a header zero point or calculates one from V50 matches (only without `MAGLIM`). |
 | `calculate_limiting_magnitude()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py#L212) | Turns unit-aware background, gain, exposure, zero point, 3″ aperture and SNR into \(V_{\rm lim}\). |
-| `calculate_native_limiting_magnitude()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py) | Turns measured pixel noise, a matching header zero point, 3″ aperture and SNR into a native-filter limit. |
+| `calculate_native_limiting_magnitude()` | [`photometric_calibration.py`](../jpod/photometric_calibration.py) | Turns measured pixel noise, a matching header zero point, the header FWHM (2×FWHM aperture) and SNR into a native-filter limit calibrated like `MAGLIM`. |
 | `add_detection_probability()` | [`detection.py`](../jpod/detection.py#L176) | Uses the selected limit (`MAGLIM`, a native-filter limit, or \(V_{\rm lim}\)) to compute magnitude and combined detection probabilities. |
 
 For the detailed operations inside `measure_image()` and the V50 reader/matcher,
@@ -1100,24 +1110,25 @@ rate-based zero-point convention.
 
 For supported non-V filters, `calculate_native_limiting_magnitude()` uses
 `measurements.noise`, the robust MAD estimate of the background-subtracted
-pixel values produced by `measure_image()`. With pixel scale \(s\)
-[arcsec/pixel], the 3″ aperture area and aperture noise are
-\(N_{\rm pix}=\pi(1.5''/s)^2\) and
+pixel values produced by `measure_image()`. With the header FWHM
+\(\mathrm{FWHM}_{\rm px}\) [pixels], the 2×FWHM aperture area and aperture
+noise are \(N_{\rm pix}=\pi\,\mathrm{FWHM}_{\rm px}^2\) and
 \(\sigma_{\rm ap}=\sigma_{\rm sky}\sqrt{N_{\rm pix}}\). The native-filter
 limit is \(ZP-2.5\log_{10}(\mathrm{SNR}\,\sigma_{\rm ap})\). This requires
 the header zero point to match the image pixel-value convention; the code
 does not normalize the measured noise using either exposure-time card. It
-requires recognized image units and positive finite pixel noise, but not a
-gain or an exposure time.
+requires recognized image units, positive finite pixel noise and a header
+FWHM, but not a gain or an exposure time.
 
 The estimator assumes independent pixel noise. It may underestimate the
 aperture noise in a resampled coadd with correlated pixels; direct
-blank-aperture measurements would be needed to measure that effect. It also
-does not make an aperture correction or calibrate a 50%-completeness curve.
+blank-aperture measurements would be needed to measure that effect. It makes
+no aperture correction; the 50%-completeness offset and width come from
+`MAGLIM_CALIBRATION["2FWHM"]`, which was derived for single frames.
 
 `pipeline()` passes the resulting native-filter limit to
 [`add_detection_probability()`](../jpod/detection.py#L176), which applies the
-configured V-filter colours and compares against that threshold without the
-header-MAGLIM \(m_{50}\) calibration. A header `MAGLIM`, when present, takes
+configured V-filter colours and the `MAGLIM_CALIBRATION["2FWHM"]`
+\(m_{50}\) offset and width, as for a header `MAGLIM`. A header `MAGLIM`, when present, takes
 precedence and continues to use its `MAGLIMAP` calibration. If no applicable
 automatic limit can be calculated, `--vlim` remains the fallback.
