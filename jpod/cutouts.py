@@ -83,7 +83,7 @@ from astropy.nddata import Cutout2D
 from astropy.stats import sigma_clip
 from astropy.table import QTable
 from astropy.time import Time
-from astropy.visualization import PercentileInterval, ZScaleInterval
+from astropy.visualization import PercentileInterval
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 from PIL import Image
@@ -118,7 +118,8 @@ from .config import (
     PNG_STRETCH_SIGMA,
     PNG_STRETCHES,
     PNG_ZSCALE_CONTRAST,
-    PNG_ZSCALE_N_SAMPLES,
+    PNG_ZSCALE_LINE,
+    PNG_ZSCALE_SAMPLE,
     TIME_REFERENCE,
 )
 from .image_geometry import add_ellipse_image_angle, filter_in_image, image_orientation, load_image
@@ -356,30 +357,144 @@ def stretch_limits(display, central_fraction, sigma, maxiters, min_samples):
     return vmin, vmax, int(values.size), sample
 
 
-def display_levels(display, method):
+def zscale_sample(data, sample_size, line_size):
+    """DS9's zscale pixel sample (SAOImageDS9 tksao/frame/fitsdata.C, zSampleImage
+    and zSubSample) of a 2-D array in FITS order (row 0 = FITS line 1), the whole
+    array as the bound: every col_step-th pixel of every line_step-th row, about
+    sample_size pixels with line_size per row; non-finite pixels are skipped (not
+    replaced). Integer arithmetic as in the C code."""
+    height, width = data.shape
+    opt_npix_per_line = max(1, min(width, line_size))
+    col_step = max(2, (width + opt_npix_per_line - 1) // opt_npix_per_line)
+    npix_per_line = max(1, (width + col_step - 1) // col_step)
+    min_nlines = max(1, sample_size // line_size)
+    opt_nlines = max(min_nlines, min(height, (sample_size + npix_per_line - 1) // npix_per_line))
+    line_step = max(2, height // opt_nlines)
+    max_nlines = (height + line_step - 1) // line_step
+    maxpix = npix_per_line * max_nlines
+    sample = []
+    n_taken = 0
+    # DS9 loops "line" from (line_step + 1) / 2 while line < height and reads row line - 1.
+    for line in range((line_step + 1) // 2, height, line_step):
+        row = np.asarray(data[line - 1], dtype=np.float32)[0:npix_per_line * col_step:col_step]
+        row = row[np.isfinite(row)]
+        sample.append(row)
+        n_taken += row.size
+        if n_taken >= maxpix:
+            break
+    return np.concatenate(sample) if sample else np.empty(0, dtype=np.float32)
+
+
+_GOOD, _BAD, _REJECT = 0, 1, 2   # DS9 PixelType
+
+
+def _zscale_fit_line(sample, krej, ngrow, max_iterations, min_npixels, max_reject):
+    """DS9/IRAF zFitLine on the sorted sample: iterative straight-line fit with
+    krej-sigma rejection, growing each rejection by ngrow neighbours (forward
+    neighbours only flagged until thresholded, as in zRejectPixels). Returns
+    (number of pixels kept, slope per sample index)."""
+    npix = sample.size
+    xscale = np.float32(2.0 / (npix - 1))
+    normx = (np.arange(npix) * xscale - 1.0).astype(np.float32)
+    badpix = np.zeros(npix, dtype=np.int8)
+    sumxsqr = float(np.sum(normx.astype(np.float64) ** 2))
+    sumxz = float(np.sum(sample.astype(np.float64) * normx))
+    sumx = 0.0
+    sumz = float(np.sum(sample.astype(np.float64)))
+    z0 = np.float32(sumz / npix)
+    dz = np.float32(sumxz / sumxsqr)
+    ngood = npix
+    minpix = max(min_npixels, int(npix * max_reject))
+    for _ in range(max_iterations):
+        last_ngood = ngood
+        flat = sample - (normx * dz + z0)
+        good = badpix == _GOOD
+        n = int(good.sum())
+        sigma = 0.0
+        if n >= 2:
+            values = flat[good].astype(np.float64)
+            variance = values.dot(values) / (n - 1) - values.sum() ** 2 / (n * (n - 1))
+            sigma = float(np.sqrt(variance)) if variance > 0 else 0.0
+        threshold = np.float32(sigma * krej)
+        ngood = npix
+        for i in range(npix):
+            if badpix[i] == _BAD:
+                ngood -= 1
+            elif flat[i] < -threshold or flat[i] > threshold:
+                for j in range(max(0, i - ngrow), min(npix, i + ngrow)):
+                    if badpix[j] != _BAD:
+                        if j <= i:
+                            x, z = float(normx[j]), float(sample[j])
+                            sumxsqr -= x * x
+                            sumxz -= z * x
+                            sumx -= x
+                            sumz -= z
+                            badpix[j] = _BAD
+                            ngood -= 1
+                        else:
+                            badpix[j] = _REJECT
+        if ngood > 0:
+            rowrat = sumx / sumxsqr
+            z0 = np.float32((sumz - rowrat * sumxz) / (ngood - rowrat * sumx))
+            dz = np.float32((sumxz - z0 * sumx) / sumxsqr)
+        if ngood >= last_ngood or ngood < minpix:
+            break
+    return ngood, float(dz * xscale)
+
+
+def zscale_levels(data, contrast, sample_size, line_size):
+    """DS9 "scale zscale" limits of a 2-D array in FITS order (fitsdata.C zscale,
+    with DS9's constants: 2.5-sigma rejection, at most 5 iterations, at least 5
+    pixels, give up and use min/max if more than half are rejected).
+
+    Returns (black, white, number of pixels sampled)."""
+    sample = np.sort(zscale_sample(data, sample_size, line_size))
+    npix = sample.size
+    if npix < 5:
+        raise UnusableCutout(f"only {npix} finite pixels in the zscale sample")
+    center = max(1, (npix + 1) // 2)
+    zmin, zmax = float(sample[0]), float(sample[-1])
+    if npix % 2 == 1 or center >= npix:
+        median = float(sample[center - 1])
+    else:
+        median = float((sample[center - 1] + sample[center]) / np.float32(2))
+    minpix = max(5, int(npix * 0.5))
+    ngrow = max(1, int(npix * 0.01 + 0.5))
+    ngood, slope = _zscale_fit_line(sample, 2.5, ngrow, 5, 5, 0.5)
+    if ngood < minpix:
+        return zmin, zmax, npix
+    if contrast > 0:
+        slope = slope / contrast
+    return (max(zmin, median - (center - 1) * slope), min(zmax, median + (npix - center) * slope), npix)
+
+
+def display_levels(data, method):
     """Black and white levels of the PNGs by the chosen method (config
-    PNG_STRETCHES): "rubin" (stretch_limits, arXiv:2609.30361 Sect. 2.4),
-    "zscale" (IRAF/DS9, astropy ZScaleInterval) or "percentile" (astropy
-    PercentileInterval), the last two on all finite pixels.
+    PNG_STRETCHES): "rubin" (stretch_limits, arXiv:2609.30361 Sect. 2.4), "zscale"
+    (DS9's zscale, zscale_levels) or "percentile" (astropy PercentileInterval on
+    all finite pixels). `data` is in FITS order, as written to the FITS file: DS9's
+    zscale samples FITS rows, so the levels equal DS9's for that file (the other
+    two methods do not depend on the orientation).
 
     Returns (vmin, vmax, n_sampled, sample)."""
     if method == "rubin":
-        return stretch_limits(display, PNG_STRETCH_CENTRAL_FRACTION, PNG_STRETCH_SIGMA,
+        return stretch_limits(data, PNG_STRETCH_CENTRAL_FRACTION, PNG_STRETCH_SIGMA,
                               PNG_STRETCH_MAXITERS, PNG_STRETCH_MIN_SAMPLES)
-    values = display[np.isfinite(display)]
+    values = data[np.isfinite(data)]
     if values.size < PNG_STRETCH_MIN_SAMPLES:
         raise UnusableCutout(f"only {values.size} finite pixels in the cutout "
                              f"(need {PNG_STRETCH_MIN_SAMPLES})")
     if method == "zscale":
-        interval = ZScaleInterval(n_samples=PNG_ZSCALE_N_SAMPLES, contrast=PNG_ZSCALE_CONTRAST)
+        vmin, vmax, n_sampled = zscale_levels(data, PNG_ZSCALE_CONTRAST, PNG_ZSCALE_SAMPLE, PNG_ZSCALE_LINE)
+        sample = "ds9 grid"
     elif method == "percentile":
-        interval = PercentileInterval(PNG_STRETCH_PERCENTILE)
+        vmin, vmax = (float(v) for v in PercentileInterval(PNG_STRETCH_PERCENTILE).get_limits(values))
+        n_sampled, sample = int(values.size), "all"
     else:
         raise ValueError(f"unknown stretch {method!r}; choose one of {PNG_STRETCHES}")
-    vmin, vmax = (float(v) for v in interval.get_limits(values))
     if not vmax > vmin:
         raise UnusableCutout(f"flat cutout: black level {vmin} = white level {vmax}")
-    return vmin, vmax, int(values.size), "all"
+    return vmin, vmax, n_sampled, sample
 
 
 def grey_alpha(display, vmin, vmax):
@@ -600,7 +715,7 @@ def render(base, data, wcs, overlays, title, png_text, types, stretch, annotated
     if not {"png", "annotated", "plot"} & types:
         return record
     display = to_display(data, flip_x, n_rot)
-    vmin, vmax, n_sampled, sample = display_levels(display, stretch)
+    vmin, vmax, n_sampled, sample = display_levels(data, stretch)   # FITS order, as DS9 reads it
     record.update({"stretch": stretch, "black_level": vmin, "white_level": vmax, "stretch_sample": sample,
                    "n_stretch_pixels": n_sampled})
     grey, alpha = grey_alpha(display, vmin, vmax)
@@ -1150,7 +1265,8 @@ def settings():
         "PNG_STRETCH_MAXITERS": PNG_STRETCH_MAXITERS,
         "PNG_STRETCH_MIN_SAMPLES": PNG_STRETCH_MIN_SAMPLES,
         "PNG_ZSCALE_CONTRAST": PNG_ZSCALE_CONTRAST,
-        "PNG_ZSCALE_N_SAMPLES": PNG_ZSCALE_N_SAMPLES,
+        "PNG_ZSCALE_SAMPLE": PNG_ZSCALE_SAMPLE,
+        "PNG_ZSCALE_LINE": PNG_ZSCALE_LINE,
         "PNG_STRETCH_PERCENTILE": PNG_STRETCH_PERCENTILE,
         "MOTION_ARROW_MIN_PX": MOTION_ARROW_MIN_PX,
         "DATE_OBS": str(DATE_OBS),

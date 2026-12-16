@@ -318,15 +318,21 @@ PNG_STRETCH_MIN_SAMPLES = 100
 #   "rubin":      the arXiv:2609.30361 Sect. 2.4 recipe above. The levels span the
 #                 retained values, about +-5 sigma, so the sky is mid-grey and faint
 #                 sources have little contrast.
-#   "zscale":     IRAF/DS9 zscale (astropy ZScaleInterval) on all finite pixels: a
-#                 narrow range around the sky, as DS9 shows frames with "scale zscale".
+#   "zscale":     DS9's zscale on the FITS cutout (see PNG_ZSCALE_*): a narrow
+#                 range around the sky, the levels DS9 shows with "scale zscale".
 #   "percentile": the central PNG_STRETCH_PERCENTILE % of the finite pixels, as DS9's
 #                 "scale 99.5" (minmax with clipping).
 PNG_STRETCHES = ("rubin", "zscale", "percentile")
 PNG_STRETCH_DEFAULT = "zscale"
-# astropy ZScaleInterval parameters; contrast 0.25 is the IRAF/DS9 default.
+# zscale as DS9 computes it (cutouts.zscale_levels, a port of SAOImageDS9
+# tksao/frame/fitsdata.C zscale/zSampleImage/zFitLine): about PNG_ZSCALE_SAMPLE
+# pixels on an even grid of FITS rows, PNG_ZSCALE_LINE per row, NaN skipped. These
+# are DS9's defaults (ds9/library/scale.tcl: contrast .25, sample 600, line 120),
+# so the PNG levels equal the "scale zscale" limits DS9 shows for the FITS cutout
+# (to 1e-4 on the test images of validation/check_cutouts.py, DS9 8.5).
 PNG_ZSCALE_CONTRAST = 0.25
-PNG_ZSCALE_N_SAMPLES = 1000
+PNG_ZSCALE_SAMPLE = 600
+PNG_ZSCALE_LINE = 120
 PNG_STRETCH_PERCENTILE = 99.5
 # Annotated PNG: the predicted motion during the exposure (start -> end ephemeris
 # position) is drawn as an arrow only when it is at least MOTION_ARROW_MIN_PX

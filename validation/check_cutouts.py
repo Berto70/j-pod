@@ -206,6 +206,51 @@ def test_stretch_limits_independent():
     assert vmax < 1e5
 
 
+def _ds9_test_images():
+    """The six images whose zscale limits were read from DS9 8.5 ("scale zscale",
+    contrast .25, sample 600, line 120; xpaget ds9 scale limits): sky with a
+    gradient, Gaussian stars, NaN borders, odd shapes."""
+    rng = np.random.default_rng(7)
+    specs = [("sky", 600, 600, 0, False), ("stars", 600, 600, 60, False), ("nanedge", 640, 600, 40, True),
+             ("rect", 900, 410, 80, False), ("small", 123, 97, 5, False), ("bright", 700, 650, 300, True)]
+    images = {}
+    for name, ny, nx, nstars, nan in specs:
+        data = 100 + rng.normal(0, 8, (ny, nx)) + np.linspace(0, 15, nx)[None, :]
+        yy, xx = np.mgrid[0:ny, 0:nx]
+        for _ in range(nstars):
+            x0, y0, flux = rng.uniform(0, nx), rng.uniform(0, ny), 10 ** rng.uniform(2.5, 5.5)
+            data += flux / (2 * np.pi * 1.6**2) * np.exp(-((xx - x0) ** 2 + (yy - y0) ** 2) / (2 * 1.6**2))
+        if nan:
+            data[:, : nx // 3] = np.nan
+            data[: ny // 5, :] = np.nan
+        images[name] = data.astype(np.float32)   # as written to and read from FITS
+    return images
+
+
+DS9_ZSCALE_LIMITS = {   # DS9 8.5, printed to 6 significant figures
+    "sky": (78.0706, 135.585), "stars": (79.2373, 133.068), "nanedge": (87.8541, 139.222),
+    "rect": (79.8123, 161.749), "small": (79.4824, 165.928), "bright": (81.2091, 163.509),
+}
+
+
+def test_zscale_equals_ds9():
+    """zscale levels equal DS9's for the same FITS array (to DS9's printed precision)."""
+    for name, data in _ds9_test_images().items():
+        vmin, vmax, n_sampled, sample = cutouts.display_levels(data, "zscale")
+        ds9_min, ds9_max = DS9_ZSCALE_LIMITS[name]
+        assert sample == "ds9 grid" and 300 < n_sampled < 700
+        assert abs(vmin - ds9_min) < 1e-3 and abs(vmax - ds9_max) < 1e-3, (name, vmin, vmax)
+
+
+def test_zscale_uses_fits_order():
+    """DS9 samples FITS rows, so the levels follow the array as written to FITS, not
+    the flipped display: a turned copy samples different pixels."""
+    data = _ds9_test_images()["stars"]
+    direct = cutouts.zscale_levels(data, 0.25, 600, 120)
+    turned = cutouts.zscale_levels(np.rot90(data), 0.25, 600, 120)
+    assert direct != turned
+
+
 def test_display_levels_methods():
     """On a sky of Gaussian noise, the Rubin levels span about +-5 sigma (sky
     mid-grey), zscale a narrower range around the sky (as DS9 shows it),
@@ -216,7 +261,7 @@ def test_display_levels_methods():
     rubin = cutouts.display_levels(image, "rubin")
     zscale = cutouts.display_levels(image, "zscale")
     percentile = cutouts.display_levels(image, "percentile")
-    assert rubin[3] == "central" and zscale[3] == percentile[3] == "all"
+    assert rubin[3] == "central" and zscale[3] == "ds9 grid" and percentile[3] == "all"
     assert 8 * noise < rubin[1] - rubin[0] < 10.5 * noise
     assert zscale[0] < sky < zscale[1] and zscale[1] - zscale[0] < 0.8 * (rubin[1] - rubin[0])
     assert np.isclose(percentile[0], np.percentile(image, 0.25))

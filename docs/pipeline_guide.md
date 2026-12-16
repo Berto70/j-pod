@@ -753,14 +753,20 @@ finite pixels are sampled (`stretch_sample = all` in the index).
 the sky, so the sky is mid-grey and a source a few σ above it is only light
 grey; a viewer such as DS9 usually shows the same FITS with a narrower range.
 `--stretch` picks the black and white levels (always linear, pixels 1:1, same
-orientation and transparency): `zscale` (default, `PNG_STRETCH_DEFAULT`): the
-IRAF/DS9 zscale algorithm (astropy `ZScaleInterval`, contrast
-`PNG_ZSCALE_CONTRAST` = 0.25, `PNG_ZSCALE_N_SAMPLES` = 1000) on all finite
-pixels, as DS9's `scale zscale`; `percentile`: the central
+orientation and transparency): `zscale` (default, `PNG_STRETCH_DEFAULT`): DS9's
+zscale, ported from SAOImageDS9 (`tksao/frame/fitsdata.C`) with DS9's defaults
+(contrast `PNG_ZSCALE_CONTRAST` = 0.25, `PNG_ZSCALE_SAMPLE` = 600 pixels,
+`PNG_ZSCALE_LINE` = 120 per row), on the array as written to the FITS file. The
+levels are those DS9 shows for that FITS with `scale zscale` (checked against
+DS9 8.5 to its printed precision, `validation/check_cutouts.py`). DS9 samples
+only ~600 pixels on a grid of FITS rows, so its levels move from frame to frame
+by up to ~0.8σ, and astropy's `ZScaleInterval` (1,000 pixels taken along the
+flattened array) gives different ones; `percentile`: the central
 `PNG_STRETCH_PERCENTILE` = 99.5% of the finite pixels, as DS9's `scale 99.5`;
 `rubin`: the recipe above. The method is recorded in the index (`stretch`), in
 the PNG text chunks and in `run_info.json`. On a sky of Gaussian noise the
-levels are about [−4.6σ, +4.4σ] (rubin), [−3.6σ, +3.0σ] (zscale) and
+levels are about [−4.6σ, +4.4σ] (rubin), [−3.2σ, +3.1σ] (zscale, median of 20
+noise images) and
 [−2.8σ, +2.8σ] (percentile): a +3σ pixel is grey 216 of 255 with rubin and
 white with the other two. The FITS files are never changed by the stretch.
 
