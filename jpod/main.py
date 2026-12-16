@@ -13,6 +13,7 @@ from pathlib import Path
 
 from pebble import ProcessExpired, ProcessPool
 
+import astropy.units as u
 import numpy as np
 import pandas as pd
 
@@ -274,6 +275,8 @@ def pipeline(
     add_detection_probability(
         table, info, v_lim, m_lim, args.sigmav, m_lim_source or "header", m_lim_aperture
     )
+    add_image_conditions(table, info, fwhm_pixels, m_lim, m_lim_source,
+                         m_lim_aperture, v_lim)
     survivors = np.asarray(table["P_det"], dtype=float) >= args.pmin
     table["detectable"] = survivors
     if m_lim_source == "header":
@@ -320,6 +323,43 @@ def pipeline(
         table[OUTPUT_COLUMNS].pprint_all()
     return {"near": n_near, "overlap": len(table),
             "expected": float(np.nansum(table["P_det"]))}
+
+
+def add_image_conditions(table, info, fwhm_pixels, m_lim, m_lim_source,
+                         m_lim_aperture, v_lim):
+    """Add the image's seeing, exposure and depth to every row, for analysis of
+    the detections (NaN where a value is unknown):
+
+    - 'FWHM' (arcsec) and 'FWHM [px]': the FWHM used for the trailing loss
+      (header with --header-only, otherwise the one measure_image chose);
+    - 'exptime': the header exposure time; 'trail_duration': the duration that
+      compute_trail_length used (TEXPTIME, the observation interval or EXPTIME);
+    - 'm_lim': the limiting magnitude as given (header MAGLIM or the calculated
+      native-filter limit, in the image's filter; else the V-band limit);
+    - 'm50': the corrected limit that P_mag compares with, m_lim plus the
+      MAGLIM_CALIBRATION offset of its aperture (the V-band limit is used as is);
+    - 'm_lim_source': "header", "calculated" (both in the image's filter) or
+      "V" (V-band limit: --vlim, or the limit computed for a V image).
+    """
+    n = len(table)
+    if m_lim is not None:
+        aperture = (info.header_lim_mag_aperture if m_lim_source == "header"
+                    else m_lim_aperture)
+        limit = float(m_lim)
+        m50 = limit + MAGLIM_CALIBRATION[aperture]["m50_offset_mag"]
+        source = m_lim_source
+    else:
+        limit = m50 = float(v_lim) if v_lim is not None else np.nan
+        source = "V"
+    table["m_lim"] = np.full(n, limit) * u.mag
+    table["m50"] = np.full(n, m50) * u.mag
+    table["m_lim_source"] = np.full(n, source)
+    fwhm = np.nan if fwhm_pixels is None else float(fwhm_pixels)
+    table["FWHM"] = np.full(n, fwhm * info.pixel_scale) * u.arcsec
+    table["FWHM [px]"] = np.full(n, fwhm)
+    for name, value in (("exptime", info.exptime), ("trail_duration", info.trail_duration)):
+        seconds = np.nan if value is None else float(u.Quantity(value).to_value(u.s))
+        table[name] = np.full(n, seconds) * u.s
 
 
 def missing_header_values(info):
