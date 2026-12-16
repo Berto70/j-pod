@@ -313,6 +313,21 @@ PNG_STRETCH_MAXITERS = 5
 # A partial cutout can have (almost) no data in its central part: then all its finite
 # pixels are sampled instead, and the index says so (stretch_sample = "all").
 PNG_STRETCH_MIN_SAMPLES = 100
+# Choice of PNG stretch (j-pod-cutouts --stretch; the default is PNG_STRETCH_DEFAULT).
+# Each maps [black, white] linearly onto 8-bit grey; they differ in the levels:
+#   "rubin":      the arXiv:2609.30361 Sect. 2.4 recipe above. The levels span the
+#                 retained values, about +-5 sigma, so the sky is mid-grey and faint
+#                 sources have little contrast.
+#   "zscale":     IRAF/DS9 zscale (astropy ZScaleInterval) on all finite pixels: a
+#                 narrow range around the sky, as DS9 shows frames with "scale zscale".
+#   "percentile": the central PNG_STRETCH_PERCENTILE % of the finite pixels, as DS9's
+#                 "scale 99.5" (minmax with clipping).
+PNG_STRETCHES = ("rubin", "zscale", "percentile")
+PNG_STRETCH_DEFAULT = "zscale"
+# astropy ZScaleInterval parameters; contrast 0.25 is the IRAF/DS9 default.
+PNG_ZSCALE_CONTRAST = 0.25
+PNG_ZSCALE_N_SAMPLES = 1000
+PNG_STRETCH_PERCENTILE = 99.5
 # Annotated PNG: the predicted motion during the exposure (start -> end ephemeris
 # position) is drawn as an arrow only when it is at least MOTION_ARROW_MIN_PX
 # cutout/mosaic pixels long (10 px = 5.6" on T80Cam); shorter motions would give

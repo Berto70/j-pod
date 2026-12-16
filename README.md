@@ -26,8 +26,8 @@ optional summary:
 5. `j-pod-cutouts` (optional): for manual inspection, cut from each image the
    region where each NEA can be (its 3σ ellipse swept over the exposure, at
    least 600×600 px), mosaic the images of one night that an ellipse spans, and
-   render FITS cutouts and PNGs (stretch of Rubin EDP2, arXiv:2609.30361
-   Sect. 2.4).
+   render FITS cutouts and PNGs (Rubin EDP2 approach, arXiv:2609.30361
+   Sect. 2.4; PNG levels by zscale as in DS9, or Rubin's, with --stretch).
 
 The pipeline is intended for observation planning and survey-level
 recoverability studies; its primary targets are J-PLUS and J-VAR (T80Cam)
@@ -192,6 +192,7 @@ j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts \
 j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_p01 --pmin 0.1
 j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_sel \
   --names 2020UL3 2001QY177 --draw-ellipse
+#    PNG levels as in DS9: --stretch zscale (default), percentile (99.5%) or rubin (+-5 sigma)
 #    only some output types: any of png, annotated, plot (RA/Dec axes, no overlays), fits
 #    (default: all four)
 j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_png \

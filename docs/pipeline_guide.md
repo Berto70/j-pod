@@ -738,7 +738,7 @@ closest to up and East to left at the cutout centre. For T80Cam (East along
 (`north_residual`). The FITS cutout keeps the native orientation and its WCS
 (checked to reproduce the predicted position to 1e-6 px).
 
-**PNG (arXiv:2609.30361 Sect. 2.4).** Pixels are transferred 1:1. The black
+**PNG, `--stretch rubin` (arXiv:2609.30361 Sect. 2.4).** Pixels are transferred 1:1. The black
 and white levels are the range of the values left after iterative rejection
 (up to `PNG_STRETCH_MAXITERS` = 5 iterations) of values beyond
 ±`PNG_STRETCH_SIGMA` = 5σ about the median, in the central box with
@@ -748,6 +748,21 @@ whether it means area or side is not stated). They are mapped linearly onto
 pixels are transparent (alpha 0). When the central box holds fewer than
 `PNG_STRETCH_MIN_SAMPLES` finite pixels (a cutout mostly off the image), all
 finite pixels are sampled (`stretch_sample = all` in the index).
+
+**Choice of stretch (`--stretch`).** The Rubin levels span about ±5σ around
+the sky, so the sky is mid-grey and a source a few σ above it is only light
+grey; a viewer such as DS9 usually shows the same FITS with a narrower range.
+`--stretch` picks the black and white levels (always linear, pixels 1:1, same
+orientation and transparency): `zscale` (default, `PNG_STRETCH_DEFAULT`): the
+IRAF/DS9 zscale algorithm (astropy `ZScaleInterval`, contrast
+`PNG_ZSCALE_CONTRAST` = 0.25, `PNG_ZSCALE_N_SAMPLES` = 1000) on all finite
+pixels, as DS9's `scale zscale`; `percentile`: the central
+`PNG_STRETCH_PERCENTILE` = 99.5% of the finite pixels, as DS9's `scale 99.5`;
+`rubin`: the recipe above. The method is recorded in the index (`stretch`), in
+the PNG text chunks and in `run_info.json`. On a sky of Gaussian noise the
+levels are about [−4.6σ, +4.4σ] (rubin), [−3.6σ, +3.0σ] (zscale) and
+[−2.8σ, +2.8σ] (percentile): a +3σ pixel is grey 216 of 255 with rubin and
+white with the other two. The FITS files are never changed by the stretch.
 
 **Annotated PNG.** The same pixels on a white figure, with a fixed-size N/E
 compass (black, outside the image at lower right, drawn in points so its arms

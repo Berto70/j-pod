@@ -206,6 +206,25 @@ def test_stretch_limits_independent():
     assert vmax < 1e5
 
 
+def test_display_levels_methods():
+    """On a sky of Gaussian noise, the Rubin levels span about +-5 sigma (sky
+    mid-grey), zscale a narrower range around the sky (as DS9 shows it),
+    and the percentile levels the 0.25 and 99.75 % points of the pixels."""
+    rng = np.random.default_rng(3)
+    sky, noise = 300.0, 10.0
+    image = rng.normal(sky, noise, (601, 601))
+    rubin = cutouts.display_levels(image, "rubin")
+    zscale = cutouts.display_levels(image, "zscale")
+    percentile = cutouts.display_levels(image, "percentile")
+    assert rubin[3] == "central" and zscale[3] == percentile[3] == "all"
+    assert 8 * noise < rubin[1] - rubin[0] < 10.5 * noise
+    assert zscale[0] < sky < zscale[1] and zscale[1] - zscale[0] < 0.8 * (rubin[1] - rubin[0])
+    assert np.isclose(percentile[0], np.percentile(image, 0.25))
+    assert np.isclose(percentile[1], np.percentile(image, 99.75))
+    with pytest.raises(ValueError):
+        cutouts.display_levels(image, "log")
+
+
 def test_stretch_uses_all_pixels_when_centre_is_empty():
     image = np.full((100, 100), np.nan)
     image[:, :5] = np.random.default_rng(4).normal(0.0, 1.0, size=(100, 5))
@@ -288,7 +307,8 @@ def run(tmp_path_factory):
 def test_minimum_size_and_source_position(run):
     entry = run["index"].loc[("CENTRE", "imgA.fits")]
     assert entry["width [px]"] == entry["height [px]"] == CUTOUT_MIN_SIDE_PX + 1
-    assert entry["covered_fraction"] == 1.0 and entry["stretch_sample"] == "central"
+    assert entry["covered_fraction"] == 1.0
+    assert entry["stretch"] == cutouts.PNG_STRETCH_DEFAULT
     png = np.asarray(Image.open(run["out"] / entry["png"]))
     assert png.shape == (entry["height [px]"], entry["width [px]"], 2)   # grey + alpha, 1:1
     with fits.open(run["out"] / entry["fits"]) as hdul:

@@ -28,9 +28,11 @@ and render it for inspection. The method follows the Rubin EDP2 cutouts
   turned by multiples of 90 deg, chosen to bring North closest to up and East to
   left (T80Cam: a mirror of x); the remaining rotation (about 0.5 deg for T80Cam)
   is in the index, and the annotated PNG has a compass.
-* PNG (Sect. 2.4). Pixels 1:1; black and white levels from the central ~75% of
-  the image after iterative +-5 sigma rejection (up to 5 iterations), mapped
-  linearly to 8-bit grey; exact vertical row reversal; NaN transparent.
+* PNG (Sect. 2.4). Pixels 1:1, mapped linearly to 8-bit grey; exact vertical
+  row reversal; NaN transparent. Black and white levels (--stretch): Rubin's
+  ("rubin": central ~75% of the image after iterative +-5 sigma rejection, up to
+  5 iterations), or, by default, a narrower range closer to what a FITS viewer
+  shows: "zscale" (IRAF/DS9) or "percentile" (99.5%).
 
 types, in --out (--type chooses any of png, annotated, plot, fits; default all):
 
@@ -81,6 +83,7 @@ from astropy.nddata import Cutout2D
 from astropy.stats import sigma_clip
 from astropy.table import QTable
 from astropy.time import Time
+from astropy.visualization import PercentileInterval, ZScaleInterval
 from astropy.wcs import WCS
 from astropy.wcs.utils import proj_plane_pixel_scales
 from PIL import Image
@@ -108,9 +111,14 @@ from .config import (
     OBSCODES_JSON,
     OBSERVATORY_FALLBACK,
     PNG_STRETCH_CENTRAL_FRACTION,
+    PNG_STRETCH_DEFAULT,
     PNG_STRETCH_MAXITERS,
     PNG_STRETCH_MIN_SAMPLES,
+    PNG_STRETCH_PERCENTILE,
     PNG_STRETCH_SIGMA,
+    PNG_STRETCHES,
+    PNG_ZSCALE_CONTRAST,
+    PNG_ZSCALE_N_SAMPLES,
     TIME_REFERENCE,
 )
 from .image_geometry import add_ellipse_image_angle, filter_in_image, image_orientation, load_image
@@ -348,6 +356,32 @@ def stretch_limits(display, central_fraction, sigma, maxiters, min_samples):
     return vmin, vmax, int(values.size), sample
 
 
+def display_levels(display, method):
+    """Black and white levels of the PNGs by the chosen method (config
+    PNG_STRETCHES): "rubin" (stretch_limits, arXiv:2609.30361 Sect. 2.4),
+    "zscale" (IRAF/DS9, astropy ZScaleInterval) or "percentile" (astropy
+    PercentileInterval), the last two on all finite pixels.
+
+    Returns (vmin, vmax, n_sampled, sample)."""
+    if method == "rubin":
+        return stretch_limits(display, PNG_STRETCH_CENTRAL_FRACTION, PNG_STRETCH_SIGMA,
+                              PNG_STRETCH_MAXITERS, PNG_STRETCH_MIN_SAMPLES)
+    values = display[np.isfinite(display)]
+    if values.size < PNG_STRETCH_MIN_SAMPLES:
+        raise UnusableCutout(f"only {values.size} finite pixels in the cutout "
+                             f"(need {PNG_STRETCH_MIN_SAMPLES})")
+    if method == "zscale":
+        interval = ZScaleInterval(n_samples=PNG_ZSCALE_N_SAMPLES, contrast=PNG_ZSCALE_CONTRAST)
+    elif method == "percentile":
+        interval = PercentileInterval(PNG_STRETCH_PERCENTILE)
+    else:
+        raise ValueError(f"unknown stretch {method!r}; choose one of {PNG_STRETCHES}")
+    vmin, vmax = (float(v) for v in interval.get_limits(values))
+    if not vmax > vmin:
+        raise UnusableCutout(f"flat cutout: black level {vmin} = white level {vmax}")
+    return vmin, vmax, int(values.size), "all"
+
+
 def grey_alpha(display, vmin, vmax):
     """Linear map of [vmin, vmax] onto 0-255 grey; alpha 0 on non-finite pixels."""
     finite = np.isfinite(display)
@@ -546,8 +580,8 @@ def _compass_box(ax, compass, flip_x, n_rot, size_pt=64.0, arrow_pt=24.0):
                              bbox_to_anchor=(1.01, 0.0), bbox_transform=ax.transAxes, borderpad=0.0)
 
 
-def render(base, data, wcs, overlays, title, png_text, types, annotated_note=""):
-    """Orientation, Sect. 2.4 stretch, and the PNGs in `types` ("png":
+def render(base, data, wcs, overlays, title, png_text, types, stretch, annotated_note=""):
+    """Orientation, stretch (display_levels method `stretch`), and the PNGs in `types` ("png":
     <base>.png, "annotated": <base>_annotated.png, "plot": <base>_plot.png) of
     a cutout or mosaic (data in FITS order, with its WCS). Raises UnusableCutout
     when no stretch can show it. `annotated_note` is added to the title of the
@@ -559,21 +593,20 @@ def render(base, data, wcs, overlays, title, png_text, types, annotated_note="")
     record = {
         "covered_fraction": float(np.isfinite(data).mean()),
         "mirror_x": flip_x, "n_rot90": n_rot, "north_residual [deg]": residual,
-        "black_level": np.nan, "white_level": np.nan, "stretch_sample": "", "n_stretch_pixels": 0,
+        "stretch": "", "black_level": np.nan, "white_level": np.nan, "stretch_sample": "",
+        "n_stretch_pixels": 0,
         "png": None, "annotated_png": None, "plot_png": None,
     }
     if not {"png", "annotated", "plot"} & types:
         return record
     display = to_display(data, flip_x, n_rot)
-    vmin, vmax, n_sampled, sample = stretch_limits(
-        display, PNG_STRETCH_CENTRAL_FRACTION, PNG_STRETCH_SIGMA, PNG_STRETCH_MAXITERS,
-        PNG_STRETCH_MIN_SAMPLES)
-    record.update({"black_level": vmin, "white_level": vmax, "stretch_sample": sample,
+    vmin, vmax, n_sampled, sample = display_levels(display, stretch)
+    record.update({"stretch": stretch, "black_level": vmin, "white_level": vmax, "stretch_sample": sample,
                    "n_stretch_pixels": n_sampled})
     grey, alpha = grey_alpha(display, vmin, vmax)
     if "png" in types:
         record["png"] = base.with_name(base.name + ".png")
-        write_png(record["png"], grey, alpha, {**png_text, "Black level": vmin, "White level": vmax,
+        write_png(record["png"], grey, alpha, {**png_text, "Stretch": stretch, "Black level": vmin, "White level": vmax,
                                                "Mirror x": flip_x, "rot90 turns": n_rot,
                                                "Software": f"j-pod {__version__}"})
     # title = f"{title}\nlinear stretch [{vmin:.4g}, {vmax:.4g}]   North {residual:+.2f}° from up"
@@ -767,7 +800,7 @@ class _ImageData:
 # ---------------------------------------------------------------------------
 # Single-image cutouts (native pixels)
 # ---------------------------------------------------------------------------
-def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types):
+def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types, stretch):
     """Cutout of one image around one pair. Returns (index_row, None) or
     (None, skipped_row)."""
     image = pair.image
@@ -801,7 +834,7 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types):
     try:
         rendering = render(stem, cutout.data, cutout.wcs, overlays, title, {
             "Object": pair.name, "Source image": image.name,
-            "Exposure start (UTC)": image.start.utc.isot}, types, annotated_note=note)
+            "Exposure start (UTC)": image.start.utc.isot}, types, stretch, annotated_note=note)
     except UnusableCutout as error:
         return None, {**base, "width [px]": width, "height [px]": height, "reason": str(error)}
 
@@ -981,7 +1014,7 @@ def mosaic_sky(values, data, method):
     return float(np.median(kept)), where
 
 
-def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types):
+def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types, stretch):
     """Mosaics of the pairs of one object and one night (several images).
     Returns (index_rows, skipped_rows)."""
     pairs = sorted(pairs, key=lambda p: p.image.start.utc.jd)
@@ -1055,7 +1088,7 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types):
         try:
             rendering = render(stem, mosaic, grid_wcs, overlays, title, {
                 "Object": name, "Night": night, "Source images": record["images"]}, types,
-                annotated_note=note)
+                stretch, annotated_note=note)
         except UnusableCutout as error:
             skipped_rows.append({**record, "reason": str(error)})
             continue
@@ -1116,6 +1149,9 @@ def settings():
         "PNG_STRETCH_SIGMA": PNG_STRETCH_SIGMA,
         "PNG_STRETCH_MAXITERS": PNG_STRETCH_MAXITERS,
         "PNG_STRETCH_MIN_SAMPLES": PNG_STRETCH_MIN_SAMPLES,
+        "PNG_ZSCALE_CONTRAST": PNG_ZSCALE_CONTRAST,
+        "PNG_ZSCALE_N_SAMPLES": PNG_ZSCALE_N_SAMPLES,
+        "PNG_STRETCH_PERCENTILE": PNG_STRETCH_PERCENTILE,
         "MOTION_ARROW_MIN_PX": MOTION_ARROW_MIN_PX,
         "DATE_OBS": str(DATE_OBS),
         "TIME_REFERENCE": str(TIME_REFERENCE),
@@ -1197,7 +1233,9 @@ def already_done(earlier, pairs, mosaic_nights):
 
 
 def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal, types=TYPES,
-        cache_size=4):
+        cache_size=4, stretch=PNG_STRETCH_DEFAULT):
+    if stretch not in PNG_STRETCHES:
+        raise ValueError(f"stretch must be one of {PNG_STRETCHES}, not {stretch!r}")
     types = set(types)
     if not types or types - set(TYPES):
         raise ValueError(f"types must be a non-empty subset of {TYPES}, not {sorted(types)}")
@@ -1246,7 +1284,7 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
         print(f"[{k}/{len(by_image)}] {path.name}: {len(image_pairs)} objects")
         data = cache.get(image_pairs[0].image)
         for pair in image_pairs:
-            made, skipped = single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types)
+            made, skipped = single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types, stretch)
             if made:
                 index_rows.append(made)
             else:
@@ -1256,7 +1294,7 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
     mosaic_rows = []
     for (name, night), group in sorted(groups.items(), key=lambda item: (item[0][1], item[0][0])):
         print(f"Mosaic candidates: {name}, night {night}, {len(group)} images")
-        made, skipped = night_mosaics(group, cache, out_dir, draw_ellipse, draw_nominal, types)
+        made, skipped = night_mosaics(group, cache, out_dir, draw_ellipse, draw_nominal, types, stretch)
         print(f"  -> {len(made)} mosaics" + ("" if made else
               " (the images are repeated exposures of one field: each keeps its own cutout)"))
         mosaic_rows += made
@@ -1285,6 +1323,7 @@ def run(tables_dir, images_dir, out_dir, pmin, names, draw_ellipse, draw_nominal
         "draw_ellipse": draw_ellipse,
         "draw_nominal": draw_nominal,
         "types": sorted(types),
+        "stretch": stretch,
         "n_images": len(selected),
         "n_cutouts": len(index_rows),
         "n_mosaics": len(mosaic_rows),
@@ -1323,11 +1362,16 @@ def main(argv=None):
                         help="File type to write for each cutout and mosaic: any of png (1:1 PNG),\n"
                         + "annotated (annotated PNG), plot (PNG on RA/Dec axes, no overlays),\n"
                         + "fits (FITS cutout). Default: all four")
+    parser.add_argument("--stretch", choices=PNG_STRETCHES, default=PNG_STRETCH_DEFAULT,
+                        help="Black/white levels of the PNGs (linear): zscale (as DS9 'scale zscale'),\n"
+                        + f"percentile ({PNG_STRETCH_PERCENTILE:g}% of the pixels, as DS9 'scale "
+                        + f"{PNG_STRETCH_PERCENTILE:g}'), rubin (+-5 sigma\n"
+                        + f"clip, arXiv:2609.30361 Sect. 2.4). Default: {PNG_STRETCH_DEFAULT}")
     args = parser.parse_args(argv)
     if not 0.0 <= args.pmin <= 1.0:
         parser.error("--pmin must be in [0, 1]")
     run(args.tables, args.dir, args.out, args.pmin, args.names, args.draw_ellipse, args.draw_nominal,
-        args.type)
+        args.type, stretch=args.stretch)
 
 
 if __name__ == "__main__":
