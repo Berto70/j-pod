@@ -121,7 +121,10 @@ from .config import (
     PNG_ZSCALE_LINE,
     PNG_ZSCALE_SAMPLE,
     TIME_REFERENCE,
+    TAXON_FRACTIONS,
+    V_MINUS_FILTER,
 )
+from .detection import filter_colours
 from .image_geometry import add_ellipse_image_angle, filter_in_image, image_orientation, load_image
 from .propagator.image_index import find_fits_files
 
@@ -141,6 +144,16 @@ REQUIRED_COLUMNS = {
     "P_pos": ("P_pos", None),
     "P_mag": ("P_mag", None),
     "P_det": ("P_det", None),
+}
+
+# Image conditions written by j-pod since 0.7.4 (main.add_image_conditions), the
+# same on every row of an image: CSV header name -> Pair field. Shown in the
+# titles; tables from older j-pod runs lack them ("n/a", with a note).
+CONDITION_COLUMNS = {
+    "exptime [s]": "exptime",
+    "FWHM [arcsec]": "fwhm",
+    "m50 [mag]": "m50",
+    "m_lim_source": "m_lim_source",
 }
 
 # Pixel-vector matrices (dx, dy), y up, of the two array operations used for the
@@ -171,6 +184,10 @@ def read_result_tables(tables_dir, pmin, names):
             raise KeyError(f"{path}: columns {missing} missing (needed for the cutouts)")
         if table["P_det"].isna().any():
             raise ValueError(f"{path}: {int(table['P_det'].isna().sum())} rows have no P_det")
+        absent = [column for column in CONDITION_COLUMNS if column not in table.columns]
+        if absent:
+            print(f"Note: {path.name} has no {', '.join(absent)} (written by j-pod before 0.7.4): "
+                  "the titles show n/a for them; rerun j-pod to get them.")
         keep = table["P_det"] >= pmin
         if names:
             keep &= table["Name"].isin(names)
@@ -792,6 +809,7 @@ class ImageHeader:
     end: Time
     night: str
     header: fits.Header
+    filter_name: str
 
 
 @dataclass
@@ -817,6 +835,11 @@ class Pair:
     p_pos: float
     p_mag: float
     p_det: float
+    exptime: float = np.nan   # [s] header exposure time (j-pod's exptime column)
+    fwhm: float = np.nan      # [arcsec] FWHM j-pod used for the image (seeing)
+    m50: float = np.nan       # [mag] 50% completeness limit P_mag used, in the limit's band
+    m_lim_source: str = ""    # "header" / "calculated" (image filter), "V", or "" (unknown)
+    m50_v: float = np.nan     # [mag] m50 as a V magnitude (m50_in_v)
 
 
 def night_of(start, longitude_east_deg):
@@ -837,6 +860,41 @@ def _observatory_longitude(code):
     return float(entry["Longitude"])
 
 
+def m50_in_v(m50, m_lim_source, filter_name):
+    """The 50% completeness limit as a predicted V magnitude, comparable with V.
+
+    j-pod's m50 is in the band of its limit: the image's filter for a MAGLIM or a
+    calculated native-filter limit ("header", "calculated"), V for "V". In a filter,
+    P_mag averages over the taxonomic complexes (V - m colours c_k, fractions f_k,
+    config V_MINUS_FILTER and TAXON_FRACTIONS), so an object is at its 50% point
+    when V ~ m50 + sum_k f_k c_k (exact for equal colours; the colour spread of
+    +-0.04 mag moves it by < 0.01 mag for sigma >= 0.3). NaN when unknown."""
+    if m_lim_source == "" or not np.isfinite(m50):
+        return np.nan
+    if m_lim_source == "V":
+        return float(m50)
+    if m_lim_source in ("header", "calculated"):
+        colours, fractions = filter_colours(filter_name, V_MINUS_FILTER, TAXON_FRACTIONS)
+        return float(m50 + np.sum(fractions * colours))
+    raise ValueError(f"unknown m_lim_source {m_lim_source!r} (j-pod writes header, calculated or V)")
+
+
+def _condition_values(row):
+    """(exptime, fwhm, m50, m_lim_source) of a result-table row; NaN / "" if absent."""
+    def number(column):
+        return float(row[column]) if column in row.index and pd.notna(row[column]) else np.nan
+    source = row["m_lim_source"] if "m_lim_source" in row.index and pd.notna(row["m_lim_source"]) else ""
+    return number("exptime [s]"), number("FWHM [arcsec]"), number("m50 [mag]"), str(source)
+
+
+def conditions_text(pair):
+    """Exposure time, seeing and m50 (as V) of the pair's image, for the titles."""
+    exptime = f"{pair.exptime:g} s" if np.isfinite(pair.exptime) else "n/a"
+    seeing = f"{pair.fwhm:.2f}\"" if np.isfinite(pair.fwhm) else "n/a"
+    m50 = f"{pair.m50_v:.2f}" if np.isfinite(pair.m50_v) else "n/a"
+    return f"exp {exptime}   seeing {seeing}   m50(V) = {m50}"
+
+
 def read_pairs(selected, files):
     """Pairs of the selected result-table rows, from the image headers only.
 
@@ -851,7 +909,7 @@ def read_pairs(selected, files):
         image = ImageHeader(path=path, name=path.name, wcs=info.wcs, nx=info.nx, ny=info.ny,
                             pixel_scale=info.pixel_scale, start=info.start_obs, end=info.end_obs,
                             night=night_of(info.start_obs, _observatory_longitude(info.observatory_code)),
-                            header=info.header)
+                            header=info.header, filter_name=info.filter_name)
         table = _geometry_table(rows)
         add_ellipse_image_angle(table, info)
         table = filter_in_image(table, info)
@@ -859,7 +917,10 @@ def read_pairs(selected, files):
             raise ValueError(f"{path.name}: {len(rows) - len(table)} result-table rows no longer "
                              "overlap the image; the table does not belong to this image")
         scale = info.pixel_scale
-        for row in table:
+        for row, (_, csv_row) in zip(table, rows.iterrows()):
+            if str(row["Name"]) != str(csv_row["Name"]):
+                raise AssertionError(f"{path.name}: rows out of order ({row['Name']} vs {csv_row['Name']})")
+            exptime, fwhm, m50, source = _condition_values(csv_row)
             pairs.append(Pair(
                 name=str(row["Name"]), image=image,
                 x0=float(row["x_pix"]), y0=float(row["y_pix"]),
@@ -872,6 +933,8 @@ def read_pairs(selected, files):
                 smaa=row["SMAA_3sigma"].to_value(u.arcsec), smia=row["SMIA_3sigma"].to_value(u.arcsec),
                 lov_pa=row["LOV_PA"].to_value(u.deg), v=row["V"].to_value(u.mag),
                 p_pos=float(row["P_pos"]), p_mag=float(row["P_mag"]), p_det=float(row["P_det"]),
+                exptime=exptime, fwhm=fwhm, m50=m50, m_lim_source=source,
+                m50_v=m50_in_v(m50, source, info.filter_name),
             ))
     return pairs
 
@@ -915,6 +978,20 @@ class _ImageData:
 # ---------------------------------------------------------------------------
 # Single-image cutouts (native pixels)
 # ---------------------------------------------------------------------------
+def _condition_cards(pair, suffix):
+    """FITS cards of the image conditions (suffix "" or the image number); NaN
+    values are left out (FITS cannot hold NaN)."""
+    cards = {}
+    for key, value, comment in (
+            (f"EXPT{suffix}", pair.exptime, "[s] exposure time (j-pod exptime)"),
+            (f"FWHM{suffix}", pair.fwhm, "[arcsec] FWHM j-pod used (seeing)"),
+            (f"M50_{suffix}" if suffix else "M50", pair.m50, f"[mag] j-pod m50 ({pair.m_lim_source or 'n/a'} band)"),
+            (f"M50V{suffix}", pair.m50_v, "[mag] m50 as a predicted V (m50_in_v)")):
+        if np.isfinite(value):
+            cards[key] = (float(value), comment)
+    return cards
+
+
 def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types, stretch):
     """Cutout of one image around one pair. Returns (index_row, None) or
     (None, skipped_row)."""
@@ -943,7 +1020,8 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types, stretc
     overlays = pair_overlays(pair, lambda x, y: (np.asarray(x) - ix0, np.asarray(y) - iy0),
                              OVERLAY_COLOURS[0], "", draw_ellipse, draw_nominal)
     title = (f"{pair.name}   {image.name}\nV = {pair.v:.2f}   "
-             f"P_pos = {pair.p_pos:.3g}   P_mag = {pair.p_mag:.3g}   P_det = {pair.p_det:.3g}")
+             f"P_pos = {pair.p_pos:.3g}   P_mag = {pair.p_mag:.3g}   P_det = {pair.p_det:.3g}\n"
+             f"{conditions_text(pair)}")
     # The ellipse size goes on the annotated PNG only (the plot PNG has no ellipse).
     note = f"{ELLIPSE_NSIGMA:g}σ ellipse {pair.smaa:.1f}\" x {pair.smia:.1f}\""
     try:
@@ -975,11 +1053,14 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types, stretc
             "P_POS": (pair.p_pos, "j-pod P_pos in this image"),
             "P_MAG": (pair.p_mag, "j-pod P_mag in this image"),
             "P_DET": (pair.p_det, "j-pod P_det in this image"),
+            **_condition_cards(pair, ""),
             "JPODVER": (__version__, "j-pod version"),
         })
     return {
         **base,
         "start_utc": image.start.utc.isot, "end_utc": image.end.utc.isot, "V [mag]": pair.v,
+        "exptime [s]": pair.exptime, "FWHM [arcsec]": pair.fwhm, "m50 [mag]": pair.m50,
+        "m_lim_source": pair.m_lim_source, "m50_V [mag]": pair.m50_v,
         "x_start [px]": pair.x0, "y_start [px]": pair.y0, "x_end [px]": pair.x1, "y_end [px]": pair.y1,
         "x_origin [px]": ix0, "y_origin [px]": iy0, "width [px]": width, "height [px]": height,
         **{k: v for k, v in rendering.items() if k not in ("png", "annotated_png", "plot_png")},
@@ -1188,7 +1269,8 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types, stre
             [f"{name}   night {night}   mosaic {n_layer} of {len(layers)}: {len(members)} images, "
              "resampled (bilinear)"]
             + [f"{j + 1}: {p.image.start.utc.isot[11:19]} UTC   P_pos = {p.p_pos:.3g}   "
-               f"P_mag = {p.p_mag:.3g}   P_det = {p.p_det:.3g}" for j, p in enumerate(members)])
+               f"P_mag = {p.p_mag:.3g}   P_det = {p.p_det:.3g}   {conditions_text(p)}"
+               for j, p in enumerate(members)])
         # Only the annotated PNG has overlays, and only with --draw-ellipse.
         note = f"{ELLIPSE_NSIGMA:g}σ ellipses drawn at each image's own epoch" if draw_ellipse else ""
         record = {**base, "mosaic": n_layer, "images": ";".join(p.image.name for p in members),
@@ -1196,6 +1278,11 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types, stre
                   "P_pos": ";".join(f"{p.p_pos:.6g}" for p in members),
                   "P_mag": ";".join(f"{p.p_mag:.6g}" for p in members),
                   "P_det": ";".join(f"{p.p_det:.6g}" for p in members),
+                  "exptime [s]": ";".join(f"{p.exptime:g}" for p in members),
+                  "FWHM [arcsec]": ";".join(f"{p.fwhm:.4g}" for p in members),
+                  "m50 [mag]": ";".join(f"{p.m50:.4f}" for p in members),
+                  "m_lim_source": ";".join(p.m_lim_source for p in members),
+                  "m50_V [mag]": ";".join(f"{p.m50_v:.4f}" for p in members),
                   "background": MOSAIC_BACKGROUND,
                   "sky": ";".join(f"{sky:.6g}" for sky, _ in skies),
                   "sky_from": ";".join(source for _, source in skies),
@@ -1224,6 +1311,7 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types, stre
             cards[f"P_POS{j}"] = (p.p_pos, f"j-pod P_pos in image {j}")
             cards[f"P_MAG{j}"] = (p.p_mag, f"j-pod P_mag in image {j}")
             cards[f"P_DET{j}"] = (p.p_det, f"j-pod P_det in image {j}")
+            cards.update(_condition_cards(p, str(j)))
         fits_path = stem.with_name(stem.name + ".fits") if "fits" in types else None
         if fits_path is not None:
             source_hdu = fits.ImageHDU(data=source, name="SOURCE")

@@ -795,9 +795,19 @@ cutouts; on mosaics each image has its own pair (`OVERLAY_COLOURS`:
 orange/green, magenta/cyan, gold/purple, red/blue, brown/teal), with its
 footprint in the ellipse colour.
 
-**Titles.** Single cutouts: object, image, V, P_pos, P_mag, P_det (the annotated
-PNG adds the 3σ ellipse size). Mosaics: one line per image, numbered as in the
-legend, with its exposure start, P_pos, P_mag and P_det. The P_pos of the images
+**Titles.** Single cutouts: object, image, V, P_pos, P_mag, P_det, then the
+image conditions: exposure time, seeing (the FWHM j-pod used) and m50 as a V
+magnitude (the annotated PNG adds the 3σ ellipse size). Mosaics: one line per
+image, numbered as in the legend, with its exposure start, P_pos, P_mag, P_det
+and the same conditions. The conditions come from the result tables (columns
+`exptime`, `FWHM`, `m50`, `m_lim_source`, written by j-pod since 0.7.4; older
+tables give "n/a"). j-pod's m50 is in the band of its limit: for a `MAGLIM` or a
+calculated limit (the image's filter) the title shows m50 + Σ f_k (V − m)_k,
+the V of an object at its 50 % point under the taxonomic colour mixture
+(`cutouts.m50_in_v`; within 0.01 mag of the exact 50 % point of P_mag), so it
+can be compared directly with the V in the title. The index and the FITS
+cards (`EXPT`, `FWHM`, `M50`, `M50V`; with the image number in mosaics) keep
+both values. The P_pos of the images
 of a mosaic are not summed: they refer to different exposures (epochs and
 fields), so their sum is the expected number of those exposures that hold the
 object, not a probability, and it can exceed 1.

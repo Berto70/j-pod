@@ -24,6 +24,8 @@ import json
 from pathlib import Path
 
 import astropy.units as u
+from types import SimpleNamespace
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -75,8 +77,15 @@ def write_image(path, header, sources, seed, sky=SKY):
     return wcs
 
 
-def write_table(path, rows):
-    """A result table in j-pod's CSV format (save_table_csv)."""
+# Image conditions of the synthetic tables (j-pod >= 0.7.4 columns); imgA2 and
+# imgA3 are written without them, as by an older j-pod.
+CONDITIONS = {"imgA": {"exptime": 40.0, "FWHM": 1.23, "m50": 20.70, "m_lim_source": "header"},
+              "imgB": {"exptime": 10.0, "FWHM": 1.60, "m50": 20.10, "m_lim_source": "calculated"}}
+
+
+def write_table(path, rows, conditions=None):
+    """A result table in j-pod's CSV format (save_table_csv), with the image
+    conditions of main.add_image_conditions when given."""
     table = QTable()
     table["Name"] = [r["Name"] for r in rows]
     for name, unit in (("RA", u.deg), ("DEC", u.deg), ("RA_end", u.deg), ("DEC_end", u.deg),
@@ -86,6 +95,12 @@ def write_table(path, rows):
     table["P_pos"] = [r["P_pos"] for r in rows]
     table["P_mag"] = [r["P_det"] / r["P_pos"] for r in rows]     # P_det = P_pos * P_mag
     table["P_det"] = [r["P_det"] for r in rows]
+    if conditions is not None:
+        n = len(rows)
+        table["exptime"] = np.full(n, conditions["exptime"]) * u.s
+        table["FWHM"] = np.full(n, conditions["FWHM"]) * u.arcsec
+        table["m50"] = np.full(n, conditions["m50"]) * u.mag
+        table["m_lim_source"] = np.full(n, conditions["m_lim_source"])
     save_table_csv(table, str(path.parent), path.name, table.colnames)
 
 
@@ -330,8 +345,8 @@ def run(tmp_path_factory):
     rows_a3 = [row("SLIVER", sliver, sliver, 420 * scale, 5.0, 0.0, p_pos=0.01, p_det=0.001)]
     rows_b = [row("SPLIT", boundary, boundary, 200 * scale, 20 * scale, 90.0, p_pos=0.3, p_det=0.2)]
     rows_a2 = [row("REVISIT", centre, centre, 1.0, 0.5, 0.0)]
-    write_table(tables / "imgA_results.csv", rows_a)
-    write_table(tables / "imgB_results.csv", rows_b)
+    write_table(tables / "imgA_results.csv", rows_a, CONDITIONS["imgA"])
+    write_table(tables / "imgB_results.csv", rows_b, CONDITIONS["imgB"])
     write_table(tables / "imgA2_results.csv", rows_a2)
     write_table(tables / "imgA3_results.csv", rows_a3)
     out = root / "out"
@@ -603,3 +618,55 @@ def test_annotated_png_without_overlays(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------------------
+# Image conditions in the titles (exposure time, seeing, m50 as V)
+# ---------------------------------------------------------------------------
+MEAN_V_MINUS_R = 0.66 * 0.265 + 0.23 * 0.19 + 0.11 * 0.21     # config V_MINUS_FILTER x TAXON_FRACTIONS
+
+
+def test_m50_in_v():
+    assert cutouts.m50_in_v(20.70, "header", "rSDSS") == pytest.approx(20.70 + MEAN_V_MINUS_R)
+    assert cutouts.m50_in_v(20.70, "calculated", "rSDSS") == pytest.approx(20.70 + MEAN_V_MINUS_R)
+    assert cutouts.m50_in_v(21.5, "V", "rSDSS") == 21.5          # already V
+    assert np.isnan(cutouts.m50_in_v(np.nan, "", "rSDSS"))
+    with pytest.raises(ValueError, match="m_lim_source"):
+        cutouts.m50_in_v(20.7, "MAG3ARC", "rSDSS")
+
+
+def test_m50_in_v_is_the_mixture_50_percent_point():
+    """The V at which j-pod's mixture P_mag is 0.5 is m50 + mean colour, to < 0.01 mag."""
+    from scipy.optimize import brentq
+    from jpod import config
+    from jpod.detection import filter_colours, mixture_magnitude_probability
+    colours, fractions = filter_colours("rSDSS", config.V_MINUS_FILTER, config.TAXON_FRACTIONS)
+    for sigma in (0.3, 0.5):
+        v50 = brentq(lambda v: mixture_magnitude_probability(np.array([v]), 20.7, np.array([sigma]),
+                                                             colours, fractions)[0] - 0.5, 18, 24)
+        assert abs(v50 - cutouts.m50_in_v(20.7, "header", "rSDSS")) < 0.01
+
+
+def test_conditions_text():
+    pair = SimpleNamespace(exptime=40.0, fwhm=1.234, m50_v=20.9417)
+    assert cutouts.conditions_text(pair) == 'exp 40 s   seeing 1.23"   m50(V) = 20.94'
+    unknown = SimpleNamespace(exptime=np.nan, fwhm=np.nan, m50_v=np.nan)
+    assert cutouts.conditions_text(unknown) == "exp n/a   seeing n/a   m50(V) = n/a"
+
+
+def test_conditions_in_index_and_fits(run):
+    index = run["index"]
+    centre = index.loc[("CENTRE", "imgA.fits")]
+    assert centre["exptime [s]"] == 40.0 and centre["FWHM [arcsec]"] == pytest.approx(1.23)
+    assert centre["m_lim_source"] == "header"
+    assert centre["m50_V [mag]"] == pytest.approx(20.70 + MEAN_V_MINUS_R)
+    header = fits.getheader(run["out"] / centre["fits"])
+    assert header["EXPT"] == 40.0 and header["M50"] == pytest.approx(20.70)
+    assert header["M50V"] == pytest.approx(20.70 + MEAN_V_MINUS_R)
+    old = index.loc[("REVISIT", "imgA2.fits")]                    # table without the columns
+    assert np.isnan(old["m50_V [mag]"]) and np.isnan(old["exptime [s]"])
+    assert "M50V" not in fits.getheader(run["out"] / old["fits"])
+    mosaic = run["mosaics"].iloc[0]                               # SPLIT: imgA then imgB
+    assert mosaic["exptime [s]"] == "40;10" and mosaic["m_lim_source"] == "header;calculated"
+    m50v = [float(v) for v in mosaic["m50_V [mag]"].split(";")]
+    assert m50v == pytest.approx([20.70 + MEAN_V_MINUS_R, 20.10 + MEAN_V_MINUS_R], abs=1e-4)
