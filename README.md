@@ -199,6 +199,81 @@ j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_png \
   --draw-ellipse --draw-nominal --type annotated
 ```
 
+### Comparing aperture flux on moving-object cutouts
+
+After generating native-pixel FITS cutouts and the trailing-object comparison
+table, the exploratory aperture analysis compares a circular aperture with a
+trail-following capsule aperture. Both use a radius equal to the FWHM; the
+circular aperture matches J-POD's stellar photometry aperture. The reported
+magnitude difference is an aperture-flux-loss proxy, not a direct measurement
+of detection completeness, and should be interpreted alongside the aperture
+gallery and local-noise uncertainties. The reported errors are approximate:
+they include empirical local pixel noise and source Poisson noise where units
+permit, but not correlated-pixel noise, uncertainty in the local sky estimate,
+or aperture/FWHM systematics.
+
+From the repository root, run:
+
+```bash
+python -m jpod.compare_trailing_apertures
+```
+
+By default this analyses the six reviewed objects in
+`output/trailing_review/` and writes a CSV and two diagnostic PNGs under
+`output/trailing_review/aperture_comparison/`. Use `--input-dir`,
+`--output-dir` or `--objects` to select other inputs or output locations.
+
+To fit the Jones form to the positive-flux aperture measurements, treating
+each object as one data point, run:
+
+```bash
+python -m jpod.fit_trailing_loss
+```
+
+The fit uses the median measured aperture loss per object and evaluates the
+model at that object's individual trail/FWHM values before aggregating its
+predictions. It writes the fitted parameters, comparison with the three
+reference laws, object-level data, leave-one-object-out sensitivity and a plot
+to `output/trailing_review/aperture_comparison/model_fit/`. With only five
+independent objects, these outputs are exploratory; leave-one-out changes are
+shown instead of presenting narrow formal confidence intervals. The plot shows
+individual exposures with approximate photometric errors and highlights the
+per-object medians used by the fit; the error estimates omit correlated-pixel,
+local-sky and aperture/FWHM systematics.
+
+### Comparing a J-POD prediction with JPL Horizons
+
+For the 1999RB32 exposure, compare J-POD and topocentric JPL Horizons positions
+at the exposure start and end, and overlay both tracks on the native-pixel
+cutout:
+
+```bash
+python -m jpod.compare_object_ephemerides
+```
+
+The script queries the Horizons API directly (no `astroquery` installation
+needed) for the configured MPC site, default `Z32`. It saves endpoint
+separations and pixel offsets in
+`output/trailing_review/jpl_1999RB32/ephemeris_comparison.csv`, the query and
+JPL orbit-solution header in `horizons_query.json`, and the image overlay in
+`ephemeris_overlay.png`. The default 1-arcsecond coincidence tolerance can be
+changed with `--tolerance-arcsec`.
+
+### Synthetic P_mag versus phase angle
+
+To see how the H,G phase function changes `P_mag` for one image, run:
+
+```bash
+python -m jpod.phase_angle_pmag \
+  --image output/trailing_review/cutouts/2019GD3/j02-20190702T230122-01_proc.fits
+```
+
+The image header must contain `FILTER`, `MAGLIM` and `MAGLIMAP`; the script
+creates `output/phase_angle/` and writes a PNG and CSV there. It plots three
+brightness levels and compares constant `sigma_V` values with J-POD's
+phase-dependent model. This is conditional on the object being in the image
+(`P_pos = 1`) and does not apply trailing loss.
+
 Propagation and detection over thousands of images take tens of minutes
 (on the J-VAR set: ~35 min to propagate ~35,000 NEAs, ~27 min of detection
 with `-j 3 --header-only`). Run them so that they survive a closed terminal,
