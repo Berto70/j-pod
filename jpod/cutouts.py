@@ -154,6 +154,7 @@ CONDITION_COLUMNS = {
     "FWHM [arcsec]": "fwhm",
     "m50 [mag]": "m50",
     "m_lim_source": "m_lim_source",
+    "trailing_loss [mag]": "trailing_loss",
 }
 
 # Pixel-vector matrices (dx, dy), y up, of the two array operations used for the
@@ -840,6 +841,7 @@ class Pair:
     m50: float = np.nan       # [mag] 50% completeness limit P_mag used, in the limit's band
     m_lim_source: str = ""    # "header" / "calculated" (image filter), "V", or "" (unknown)
     m50_v: float = np.nan     # [mag] m50 as a V magnitude (m50_in_v)
+    trailing_loss: float = np.nan   # [mag] j-pod trailing loss (NaN without an FWHM)
 
 
 def night_of(start, longitude_east_deg):
@@ -880,11 +882,12 @@ def m50_in_v(m50, m_lim_source, filter_name):
 
 
 def _condition_values(row):
-    """(exptime, fwhm, m50, m_lim_source) of a result-table row; NaN / "" if absent."""
+    """(exptime, fwhm, m50, m_lim_source, trailing_loss) of a result-table row; NaN / "" if absent."""
     def number(column):
         return float(row[column]) if column in row.index and pd.notna(row[column]) else np.nan
     source = row["m_lim_source"] if "m_lim_source" in row.index and pd.notna(row["m_lim_source"]) else ""
-    return number("exptime [s]"), number("FWHM [arcsec]"), number("m50 [mag]"), str(source)
+    return (number("exptime [s]"), number("FWHM [arcsec]"), number("m50 [mag]"), str(source),
+            number("trailing_loss [mag]"))
 
 
 def conditions_text(pair):
@@ -893,6 +896,14 @@ def conditions_text(pair):
     seeing = f"{pair.fwhm:.2f}\"" if np.isfinite(pair.fwhm) else "n/a"
     m50 = f"{pair.m50_v:.2f}" if np.isfinite(pair.m50_v) else "n/a"
     return f"exp {exptime}   seeing {seeing}   m50(V) = {m50}"
+
+
+def trailing_text(pair):
+    """V and j-pod's trailing loss, V + loss = the magnitude P_mag compares with
+    m50 (V_trailing), for the titles."""
+    if not np.isfinite(pair.trailing_loss):
+        return f"V + trailing loss = {pair.v:.2f} + n/a"
+    return f"V + trailing loss = {pair.v:.2f} + {pair.trailing_loss:.2f} = {pair.v + pair.trailing_loss:.2f}"
 
 
 def read_pairs(selected, files):
@@ -920,7 +931,7 @@ def read_pairs(selected, files):
         for row, (_, csv_row) in zip(table, rows.iterrows()):
             if str(row["Name"]) != str(csv_row["Name"]):
                 raise AssertionError(f"{path.name}: rows out of order ({row['Name']} vs {csv_row['Name']})")
-            exptime, fwhm, m50, source = _condition_values(csv_row)
+            exptime, fwhm, m50, source, trailing_loss = _condition_values(csv_row)
             pairs.append(Pair(
                 name=str(row["Name"]), image=image,
                 x0=float(row["x_pix"]), y0=float(row["y_pix"]),
@@ -934,7 +945,7 @@ def read_pairs(selected, files):
                 lov_pa=row["LOV_PA"].to_value(u.deg), v=row["V"].to_value(u.mag),
                 p_pos=float(row["P_pos"]), p_mag=float(row["P_mag"]), p_det=float(row["P_det"]),
                 exptime=exptime, fwhm=fwhm, m50=m50, m_lim_source=source,
-                m50_v=m50_in_v(m50, source, info.filter_name),
+                m50_v=m50_in_v(m50, source, info.filter_name), trailing_loss=trailing_loss,
             ))
     return pairs
 
@@ -986,7 +997,8 @@ def _condition_cards(pair, suffix):
             (f"EXPT{suffix}", pair.exptime, "[s] exposure time (j-pod exptime)"),
             (f"FWHM{suffix}", pair.fwhm, "[arcsec] FWHM j-pod used (seeing)"),
             (f"M50_{suffix}" if suffix else "M50", pair.m50, f"[mag] j-pod m50 ({pair.m_lim_source or 'n/a'} band)"),
-            (f"M50V{suffix}", pair.m50_v, "[mag] m50 as a predicted V (m50_in_v)")):
+            (f"M50V{suffix}", pair.m50_v, "[mag] m50 as a predicted V (m50_in_v)"),
+            (f"TRLOSS{suffix}", pair.trailing_loss, "[mag] j-pod trailing loss")):
         if np.isfinite(value):
             cards[key] = (float(value), comment)
     return cards
@@ -1021,7 +1033,7 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types, stretc
                              OVERLAY_COLOURS[0], "", draw_ellipse, draw_nominal)
     title = (f"{pair.name}   {image.name}\nV = {pair.v:.2f}   "
              f"P_pos = {pair.p_pos:.3g}   P_mag = {pair.p_mag:.3g}   P_det = {pair.p_det:.3g}\n"
-             f"{conditions_text(pair)}")
+             f"{conditions_text(pair)}\n{trailing_text(pair)}")
     # The ellipse size goes on the annotated PNG only (the plot PNG has no ellipse).
     note = f"{ELLIPSE_NSIGMA:g}σ ellipse {pair.smaa:.1f}\" x {pair.smia:.1f}\""
     try:
@@ -1061,6 +1073,7 @@ def single_cutout(pair, data, out_dir, draw_ellipse, draw_nominal, types, stretc
         "start_utc": image.start.utc.isot, "end_utc": image.end.utc.isot, "V [mag]": pair.v,
         "exptime [s]": pair.exptime, "FWHM [arcsec]": pair.fwhm, "m50 [mag]": pair.m50,
         "m_lim_source": pair.m_lim_source, "m50_V [mag]": pair.m50_v,
+        "trailing_loss [mag]": pair.trailing_loss,
         "x_start [px]": pair.x0, "y_start [px]": pair.y0, "x_end [px]": pair.x1, "y_end [px]": pair.y1,
         "x_origin [px]": ix0, "y_origin [px]": iy0, "width [px]": width, "height [px]": height,
         **{k: v for k, v in rendering.items() if k not in ("png", "annotated_png", "plot_png")},
@@ -1269,7 +1282,8 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types, stre
             [f"{name}   night {night}   mosaic {n_layer} of {len(layers)}: {len(members)} images, "
              "resampled (bilinear)"]
             + [f"{j + 1}: {p.image.start.utc.isot[11:19]} UTC   P_pos = {p.p_pos:.3g}   "
-               f"P_mag = {p.p_mag:.3g}   P_det = {p.p_det:.3g}   {conditions_text(p)}"
+               f"P_mag = {p.p_mag:.3g}   P_det = {p.p_det:.3g}   {conditions_text(p)}   "
+               f"{trailing_text(p)}"
                for j, p in enumerate(members)])
         # Only the annotated PNG has overlays, and only with --draw-ellipse.
         note = f"{ELLIPSE_NSIGMA:g}σ ellipses drawn at each image's own epoch" if draw_ellipse else ""
@@ -1283,6 +1297,8 @@ def night_mosaics(pairs, cache, out_dir, draw_ellipse, draw_nominal, types, stre
                   "m50 [mag]": ";".join(f"{p.m50:.4f}" for p in members),
                   "m_lim_source": ";".join(p.m_lim_source for p in members),
                   "m50_V [mag]": ";".join(f"{p.m50_v:.4f}" for p in members),
+                  "V [mag]": ";".join(f"{p.v:.4f}" for p in members),
+                  "trailing_loss [mag]": ";".join(f"{p.trailing_loss:.4f}" for p in members),
                   "background": MOSAIC_BACKGROUND,
                   "sky": ";".join(f"{sky:.6g}" for sky, _ in skies),
                   "sky_from": ";".join(source for _, source in skies),

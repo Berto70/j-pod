@@ -797,9 +797,12 @@ footprint in the ellipse colour.
 
 **Titles.** Single cutouts: object, image, V, P_pos, P_mag, P_det, then the
 image conditions: exposure time, seeing (the FWHM j-pod used) and m50 as a V
-magnitude (the annotated PNG adds the 3σ ellipse size). Mosaics: one line per
-image, numbered as in the legend, with its exposure start, P_pos, P_mag, P_det
-and the same conditions. The conditions come from the result tables (columns
+magnitude, then V + trailing loss = V_trailing, the magnitude P_mag compares
+with m50 (the annotated PNG adds the 3σ ellipse size). Mosaics: one line per
+image, numbered as in the legend, with its exposure start, P_pos, P_mag, P_det,
+the same conditions and V + trailing loss. The trailing loss comes from the
+table's `trailing_loss` column (n/a when j-pod had no FWHM); index column
+`trailing_loss [mag]`, FITS card `TRLOSS`. The conditions come from the result tables (columns
 `exptime`, `FWHM`, `m50`, `m_lim_source`, written by j-pod since 0.7.4; older
 tables give "n/a"). j-pod's m50 is in the band of its limit: for a `MAGLIM` or a
 calculated limit (the image's filter) the title shows m50 + Σ f_k (V − m)_k,

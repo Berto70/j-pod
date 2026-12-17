@@ -79,8 +79,10 @@ def write_image(path, header, sources, seed, sky=SKY):
 
 # Image conditions of the synthetic tables (j-pod >= 0.7.4 columns); imgA2 and
 # imgA3 are written without them, as by an older j-pod.
-CONDITIONS = {"imgA": {"exptime": 40.0, "FWHM": 1.23, "m50": 20.70, "m_lim_source": "header"},
-              "imgB": {"exptime": 10.0, "FWHM": 1.60, "m50": 20.10, "m_lim_source": "calculated"}}
+CONDITIONS = {"imgA": {"exptime": 40.0, "FWHM": 1.23, "m50": 20.70, "m_lim_source": "header",
+                       "trailing_loss": 0.12},
+              "imgB": {"exptime": 10.0, "FWHM": 1.60, "m50": 20.10, "m_lim_source": "calculated",
+                       "trailing_loss": 0.05}}
 
 
 def write_table(path, rows, conditions=None):
@@ -101,6 +103,7 @@ def write_table(path, rows, conditions=None):
         table["FWHM"] = np.full(n, conditions["FWHM"]) * u.arcsec
         table["m50"] = np.full(n, conditions["m50"]) * u.mag
         table["m_lim_source"] = np.full(n, conditions["m_lim_source"])
+        table["trailing_loss"] = np.full(n, conditions["trailing_loss"]) * u.mag
     save_table_csv(table, str(path.parent), path.name, table.colnames)
 
 
@@ -654,6 +657,13 @@ def test_conditions_text():
     assert cutouts.conditions_text(unknown) == "exp n/a   seeing n/a   m50(V) = n/a"
 
 
+def test_trailing_text():
+    pair = SimpleNamespace(v=19.004, trailing_loss=0.1234)
+    assert cutouts.trailing_text(pair) == "V + trailing loss = 19.00 + 0.12 = 19.13"
+    assert cutouts.trailing_text(SimpleNamespace(v=19.0, trailing_loss=np.nan)) == \
+        "V + trailing loss = 19.00 + n/a"
+
+
 def test_conditions_in_index_and_fits(run):
     index = run["index"]
     centre = index.loc[("CENTRE", "imgA.fits")]
@@ -663,10 +673,13 @@ def test_conditions_in_index_and_fits(run):
     header = fits.getheader(run["out"] / centre["fits"])
     assert header["EXPT"] == 40.0 and header["M50"] == pytest.approx(20.70)
     assert header["M50V"] == pytest.approx(20.70 + MEAN_V_MINUS_R)
+    assert centre["trailing_loss [mag]"] == pytest.approx(0.12) and header["TRLOSS"] == pytest.approx(0.12)
     old = index.loc[("REVISIT", "imgA2.fits")]                    # table without the columns
     assert np.isnan(old["m50_V [mag]"]) and np.isnan(old["exptime [s]"])
     assert "M50V" not in fits.getheader(run["out"] / old["fits"])
+    assert np.isnan(old["trailing_loss [mag]"])
     mosaic = run["mosaics"].iloc[0]                               # SPLIT: imgA then imgB
     assert mosaic["exptime [s]"] == "40;10" and mosaic["m_lim_source"] == "header;calculated"
+    assert mosaic["trailing_loss [mag]"] == "0.1200;0.0500"
     m50v = [float(v) for v in mosaic["m50_V [mag]"].split(";")]
     assert m50v == pytest.approx([20.70 + MEAN_V_MINUS_R, 20.10 + MEAN_V_MINUS_R], abs=1e-4)
