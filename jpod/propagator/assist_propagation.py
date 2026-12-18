@@ -26,6 +26,7 @@ import os
 import platform
 import sys
 import time
+import math
 from concurrent.futures import TimeoutError as FutureTimeoutError, as_completed
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -49,6 +50,7 @@ from ..config import (
     ASTEROID_EPHEMERIS,
     ELLIPSE_NSIGMA,
     IAS15_ADAPTIVE_MODE,
+    IAS15_EPSILON,
     MARGIN,
     MAX_SMAA_3SIGMA_DEG,
     OBJECT_TIMEOUT_S,
@@ -85,7 +87,7 @@ class PropagationSettings:
     ellipse_nsigma: float
     max_smaa_deg: float | None   # None: keep pairs whatever the ellipse size
     ias15_adaptive_mode: int     # set after assist.Extras(), which resets it to 1
-
+    ias15_epsilon: float 
 
 @dataclass(frozen=True)
 class EpochGrid:
@@ -195,6 +197,12 @@ def _new_simulation(ephem, settings, t0, state_bary, record, nd):
 
     extras = assist.Extras(sim, ephem)
     sim.ri_ias15.adaptive_mode = settings.ias15_adaptive_mode  # after Extras(): it resets the mode
+    sim.ri_ias15.epsilon = settings.ias15_epsilon
+    if not math.isclose(sim.ri_ias15.epsilon, settings.ias15_epsilon, rel_tol=1e-12):
+        raise RuntimeError("IAS15 epsilon was not applied")
+    _MODE_NAMES = {1: "global", 2: "prs23"}
+    if str(sim.ri_ias15.adaptive_mode).lower().split(".")[-1] != _MODE_NAMES[settings.ias15_adaptive_mode]:
+        raise RuntimeError(f"IAS15 mode not applied: read back {sim.ri_ias15.adaptive_mode}")
     extras.forces = list(settings.forces)
     extras.gr_eih_sources = settings.gr_eih_sources
     for name, value in settings.nongrav_g:
@@ -474,6 +482,7 @@ def default_settings(planets_path=PLANET_EPHEMERIS, asteroids_path=ASTEROID_EPHE
         ellipse_nsigma=ELLIPSE_NSIGMA,
         max_smaa_deg=MAX_SMAA_3SIGMA_DEG,
         ias15_adaptive_mode=IAS15_ADAPTIVE_MODE,
+        ias15_epsilon=IAS15_EPSILON,
     )
 
 

@@ -97,6 +97,7 @@ ASSIST_GR_EIH_SOURCES = 11
 # Against a reference with a 1000x tighter tolerance, mode 2 is accurate to
 # 0.12 km (Ganymed, 9.6 yr) and 0.006 km (synthetic 90,000 km encounter).
 IAS15_ADAPTIVE_MODE = 2
+IAS15_EPSILON = 1e-10
 
 # Non-gravitational transverse acceleration A2 * g(r), with
 # g(r) = alpha (r/r0)^-nm (1 + (r/r0)^nn)^-nk. These values give g = (1 au / r)^2,

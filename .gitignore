@@ -44,3 +44,4 @@ profile.out
 /ephemerides/
 /output/
 /summary/
+*.csv

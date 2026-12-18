@@ -28,6 +28,7 @@ ellipses.
 
 import argparse
 import re
+import dataclasses
 
 import numpy as np
 import pandas as pd
@@ -62,12 +63,35 @@ def main():
     parser.add_argument("--epochs", nargs="+",
                         default=["2016-03-10T21:00:00", "2019-11-02T03:30:00", "2024-08-15T23:45:00"])
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--designation", nargs="*", default=None,
+                        help = "Use only these catalog objects instead of a random seed")
+    parser.add_argument("--epsilon", type=float, default=None,
+                        help = "IAS15 epsilon (default: the value in config.py)")
+    parser.add_argument("--adaptive-mode", type=int, default=None,
+                        help = "IAS15 adaptive mode (default: the value in config.py)")
     parser.add_argument("--out", default="horizons_comparison.csv")
     args = parser.parse_args()
 
     catalog = pd.read_parquet(args.catalog)
-    sample = catalog.sample(min(args.n, len(catalog)), random_state=args.seed)
+    if args.designation:
+        sample = catalog[catalog["designation"].isin(args.designation)]
+        missing = set(args.designation)-set(sample["designation"])
+        if missing:
+            raise SystemExit(f"Not in the catalog: {sorted(missing)}")
+    else:
+        sample = catalog.sample(min(args.n, len(catalog)), random_state=args.seed)
+
+    
     settings = default_settings()
+    overrides = {}
+    if args.epsilon is not None:
+        overrides["ias15_epsilon"]=args.epsilon
+    if args.adaptive_mode is not None:
+        overrides["ias15_adaptive_mode"]=args.adaptive_mode
+    if overrides:
+        settings = dataclasses.replace(settings, **overrides)
+    print(f"IAS15 settings: mode {settings.ias15_adaptive_mode}, epsilon {settings.ias15_epsilon}")
+
     ephem = make_ephem(settings)
 
     starts = Time(args.epochs, scale="utc")
@@ -88,7 +112,7 @@ def main():
                            quantities="1,9,19,20,24,37", extra_precision=True)
         h_jpl = float(jpl["H"][0]) if "H" in jpl.colnames else np.nan
         for k, mine in enumerate(ours):
-            d_east = (mine["RA"] - jpl["RA"][k]) * np.cos(np.radians(jpl["DEC"][k])) * 3600.0
+            d_east = (((mine["RA"] - jpl["RA"][k]+180)%360)-180) * np.cos(np.radians(jpl["DEC"][k])) * 3600.0
             d_north = (mine["DEC"] - jpl["DEC"][k]) * 3600.0
             along, across = along_across(d_east, d_north, mine["LOV_PA"])
             rows.append({

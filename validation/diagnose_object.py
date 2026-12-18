@@ -23,6 +23,7 @@ Variants:
 
 import argparse
 import time
+import dataclasses
 
 import assist
 import numpy as np
@@ -46,6 +47,7 @@ def build(variant, ephem, settings, record):
                 vx=state_bary[3], vy=state_bary[4], vz=state_bary[5])
         extras = assist.Extras(sim, ephem)
         sim.ri_ias15.adaptive_mode = settings.ias15_adaptive_mode
+        sim.ri_ias15.epsilon = settings.ias15_epsilon
         extras.forces = list(settings.forces)
         extras.gr_eih_sources = settings.gr_eih_sources
         for name, value in settings.nongrav_g:
@@ -65,6 +67,10 @@ def run_variant(variant, ephem, base_settings, record, t_targets, chunk_days, ma
         forces = tuple(f for f in forces if f != "EARTH_HARMONICS")
     if variant == "no-gr":
         forces = tuple(f for f in forces if not f.startswith("GR"))
+    base = base_settings
+    if variant.startswith("eps"):
+        base = dataclasses.replace(base_settings, ias15_epsilon = float(variant[3:]))
+    forces = tuple(base.forces)
     settings = ap.PropagationSettings(**{**base_settings.__dict__, "forces": forces})
     chunks, started, stopped = [], time.perf_counter(), None
     total_steps = 0
