@@ -259,20 +259,6 @@ JPL orbit-solution header in `horizons_query.json`, and the image overlay in
 `ephemeris_overlay.png`. The default 1-arcsecond coincidence tolerance can be
 changed with `--tolerance-arcsec`.
 
-### Synthetic P_mag versus phase angle
-
-To see how the H,G phase function changes `P_mag` for one image, run:
-
-```bash
-python -m jpod.phase_angle_pmag \
-  --image output/trailing_review/cutouts/2019GD3/j02-20190702T230122-01_proc.fits
-```
-
-The image header must contain `FILTER`, `MAGLIM` and `MAGLIMAP`; the script
-creates `output/phase_angle/` and writes a PNG and CSV there. It plots three
-brightness levels and compares constant `sigma_V` values with J-POD's
-phase-dependent model. This is conditional on the object being in the image
-(`P_pos = 1`) and does not apply trailing loss.
 
 Propagation and detection over thousands of images take tens of minutes
 (on the J-VAR set: ~35 min to propagate ~35,000 NEAs, ~27 min of detection
