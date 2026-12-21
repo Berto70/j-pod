@@ -21,8 +21,8 @@ def add_trailing_loss(table, fwhm_pixels: float | None, a: float, b: float) -> N
             raise ValueError("FWHM must be a positive finite value in pixels.")
 
         ratio = trail_pixels / fwhm_pixels
-        # delta_V = 1.25 * np.log10(1 + (a * ratio**2) / (1 + b * ratio))
-        delta_V = 2.50 * np.log10(1+ratio)
+        delta_V = 1.25 * np.log10(1 + (a * ratio**2) / (1 + b * ratio))
+        #delta_V = 2.50 * np.log10(1+ratio)
 
     assert np.all(delta_V[np.isfinite(delta_V)] >= 0)
 
