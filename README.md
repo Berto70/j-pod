@@ -211,21 +211,28 @@ header-only file in place). Full files are then fetched only for the images
 with an overlapping object, for `--savefig`, full mode or j-pod-cutouts:
 
 ```bash
-# headers of every image listed by the archive's reduced-image search (CSV export)
+# headers of every image: the archive's reduced-image search (CSV export), or a
+# .txt with one download link per line (the list given to wget -i)
 python -m jpod.helpers.fetch_jvar_headers --list reduced_images_search.csv \
-  --url "https://<archive>/get_fits?id={Rc_id}" --out /data/jvar_headers/ \
-  --calibration jvar_t80cam_calibrated_images.csv --cookies cookies.txt
+  --out /data/jvar_headers/ --user <user> --ask-password \
+  --calibration jvar_t80cam_calibrated_images.csv
 j-pod-propagate --catalog catalog/nea_catalog.parquet --images /data/jvar_headers/ \
   --out ephemerides/nea_ephemerides.parquet --workers 8
 j-pod -d /data/jvar_headers/ -e ephemerides/nea_ephemerides.parquet -j 4 --header-only
 # full files, same names, only for the images that got a result table
 python -m jpod.helpers.fetch_jvar_headers --list output/tables \
-  --names-from reduced_images_search.csv --url "https://<archive>/get_fits?id={Rc_id}" \
-  --out /data/jvar/ --full --calibration jvar_t80cam_calibrated_images.csv --cookies cookies.txt
+  --names-from reduced_images_search.csv --out /data/jvar/ --full \
+  --user <user> --ask-password --calibration jvar_t80cam_calibrated_images.csv
 ```
 
+Files are named as the server names them (as `wget --content-disposition`).
+The password can also be given in `$JPOD_ARCHIVE_PASSWORD`;
+`--no-check-certificate` works as in wget. The default `--url` is the J-VAR DR1
+reduced-image link, `.../jvar-dr1/reduced/get_fits?id={Rc_id}`.
 `--url` is a Python format string: `{name}` is the image name without extension
-and every column of the CSV row is available (`{Rc_id}`, `{Name}`, ...). The
+and every column of the CSV row is available (`{Rc_id}`, `{Name}`, ...).
+The script asks for the first 512 KB only (HTTP Range); a server that ignores
+this streams the file until the connection is closed after the header. The
 search CSV's `Observation_Date` is rounded to the second, so it cannot replace
 the header's `DATE-OBS` (j-pod checks exposure times to 1 ms).
 
