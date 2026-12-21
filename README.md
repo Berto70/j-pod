@@ -199,6 +199,36 @@ j-pod-cutouts --tables output/tables -d /data/jvar/ --out output/cutouts_png \
   --draw-ellipse --draw-nominal --type annotated
 ```
 
+### Running on headers only, without downloading the images
+
+Everything that steps 2-5 read with `--header-only` is in the first ~46 KB of a
+T80Cam `.fz` file (~70-100 MB). `jpod/helpers/fetch_jvar_headers.py` reads the
+download stream only up to the end of the image header, closes the connection
+and saves those bytes under the real file name; j-pod-index, j-pod-propagate and
+`j-pod --header-only` read such a file like the full image. With `--calibration`
+it also writes MAGLIM, ZP, ... as `edit_jvar_header.py` does (which cannot edit a
+header-only file in place). Full files are then fetched only for the images
+with an overlapping object, for `--savefig`, full mode or j-pod-cutouts:
+
+```bash
+# headers of every image listed by the archive's reduced-image search (CSV export)
+python -m jpod.helpers.fetch_jvar_headers --list reduced_images_search.csv \
+  --url "https://<archive>/get_fits?id={Rc_id}" --out /data/jvar_headers/ \
+  --calibration jvar_t80cam_calibrated_images.csv --cookies cookies.txt
+j-pod-propagate --catalog catalog/nea_catalog.parquet --images /data/jvar_headers/ \
+  --out ephemerides/nea_ephemerides.parquet --workers 8
+j-pod -d /data/jvar_headers/ -e ephemerides/nea_ephemerides.parquet -j 4 --header-only
+# full files, same names, only for the images that got a result table
+python -m jpod.helpers.fetch_jvar_headers --list output/tables \
+  --names-from reduced_images_search.csv --url "https://<archive>/get_fits?id={Rc_id}" \
+  --out /data/jvar/ --full --calibration jvar_t80cam_calibrated_images.csv --cookies cookies.txt
+```
+
+`--url` is a Python format string: `{name}` is the image name without extension
+and every column of the CSV row is available (`{Rc_id}`, `{Name}`, ...). The
+search CSV's `Observation_Date` is rounded to the second, so it cannot replace
+the header's `DATE-OBS` (j-pod checks exposure times to 1 ms).
+
 ### Comparing aperture flux on moving-object cutouts
 
 After generating native-pixel FITS cutouts and the trailing-object comparison
