@@ -1584,7 +1584,7 @@ def main(argv=None):
                         + "fits (FITS cutout). Default: all four")
     parser.add_argument("--stretch", choices=PNG_STRETCHES, default=PNG_STRETCH_DEFAULT,
                         help="Black/white levels of the PNGs (linear): zscale (as DS9 'scale zscale'),\n"
-                        + f"percentile ({PNG_STRETCH_PERCENTILE:g}% of the pixels, as DS9 'scale "
+                        + f"percentile ({PNG_STRETCH_PERCENTILE:g}%% of the pixels, as DS9 'scale "
                         + f"{PNG_STRETCH_PERCENTILE:g}'), rubin (+-5 sigma\n"
                         + f"clip, arXiv:2609.30361 Sect. 2.4). Default: {PNG_STRETCH_DEFAULT}")
     args = parser.parse_args(argv)
