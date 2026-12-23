@@ -144,6 +144,10 @@ SLOW_OBJECT_S = 60.0
 # 0.10-0.15 0.21 (used for "other"); about 4,000 main-belt rows, 14 Dec 2026.
 V_MINUS_FILTER = {
     "rSDSS": {"S": 0.265, "C": 0.19, "other": 0.21},
+    # V-band images go through the same native-filter limit as the other filters;
+    # V - V = 0 for every complex. MAGLIM_CALIBRATION["2FWHM"] (m50 offset and
+    # width) was calibrated on rSDSS (J-VAR) and is NOT validated for V.
+    "V": {"S": 0.0, "C": 0.0, "other": 0.0},
 }
 # Fractions of the taxonomic complexes among KNOWN NEOs (observed, not debiased:
 # j-pod predicts catalogued objects). MITHNEOS, Marsset et al. (2022, PSJ 3,
@@ -242,6 +246,7 @@ LIGHTCURVE_AMPLITUDE_MAG = 0.25
 LIGHTCURVE_PHASE_SLOPE_PER_DEG = 0.03
 SIGMA_V_MINUS_FILTER = {
     "rSDSS": 0.025,
+    "V": 0.0,   # no colour conversion in V
 }
 
 # Trailing loss dm = 1.25 log10(1 + a x^2 / (1 + b x)), x = trail length / FWHM

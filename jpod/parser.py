@@ -95,9 +95,9 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--snr",
         type=_positive_float,
-        default=5.0,
-        help="SNR threshold for the automatic V-band sky-noise limit (default: 5); "
-        "the native-filter limit is always 5 sigma (config.NATIVE_LIMIT_SNR)",
+        default=None,
+        help="Deprecated and ignored: the automatic limit (V band included) is always "
+        "5 sigma in a 2xFWHM-diameter aperture (config.NATIVE_LIMIT_SNR)",
     )
     parser.add_argument("--sigmav", type=_sigmav, default=0.5,
                         help="Standard deviation (mag) of the predicted magnitude, the same for\n"

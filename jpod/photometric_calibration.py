@@ -30,20 +30,6 @@ class ZeroPointResult:
 
 
 @dataclass(frozen=True)
-class LimitingMagnitudeResult:
-    """A sky-noise limited magnitude and the measurements behind it."""
-
-    value: float | None
-    background_per_pixel: float | None = None
-    background_unit: str | None = None
-    sky_noise_per_second: float | None = None
-    rate_unit: str | None = None
-    aperture_area_pixels: float | None = None
-    gain_e_per_adu: float | None = None
-    unavailable_reason: str | None = None
-
-
-@dataclass(frozen=True)
 class NativeLimitingMagnitudeResult:
     """A native-filter limit measured from pixel noise in a fixed aperture."""
 
@@ -226,83 +212,6 @@ def determine_zero_point(
     return ZeroPointResult(value, "V50 matched stars", int(zero_points.size), scatter)
 
 
-def calculate_limiting_magnitude(
-    image_info: ImageInfo,
-    measurements: ImageMeasurements,
-    zero_point: float,
-    snr_threshold: float = 3.0,
-) -> LimitingMagnitudeResult:
-    """Estimate a V limit from sky Poisson noise in a 3 arcseconds-diameter aperture.
-
-    The zero point is defined for flux per second in the native image unit.
-    """
-    if image_info.exptime is None:
-        return _limiting_magnitude_unavailable("exposure time is missing")
-    exposure_seconds = image_info.exptime.to_value(u.s)
-    if not np.isfinite(exposure_seconds) or exposure_seconds <= 0:
-        return _limiting_magnitude_unavailable("exposure time must be positive")
-    if not np.isfinite(zero_point):
-        return _limiting_magnitude_unavailable("zero point must be finite")
-    if not np.isfinite(snr_threshold) or snr_threshold <= 0:
-        return _limiting_magnitude_unavailable("SNR threshold must be positive")
-
-
-    background = np.asarray(measurements.background, dtype=float)
-    finite_background = background[np.isfinite(background)]
-    if finite_background.size == 0:
-        return _limiting_magnitude_unavailable("image background is not finite")
-    background_per_pixel = float(np.median(finite_background))
-    if background_per_pixel <= 0:
-        return _limiting_magnitude_unavailable(
-            "median image background is not positive"
-        )
-
-    unit_kind = image_info.image_unit_kind
-    if unit_kind == "unknown":
-        return _limiting_magnitude_unavailable(
-            f"image units are ambiguous: {image_info.image_unit_reason}"
-        )
-    diameter = (3.0 / image_info.pixel_scale) # convert 3 arcseconds to pixels
-    aperture_area = float(np.pi * (diameter / 2)**2)
-    is_adu = unit_kind in {"adu", "adu_per_second"}
-    gain = image_info.header_gain_e_per_adu if is_adu else None
-    if is_adu and gain is None:
-        return _limiting_magnitude_unavailable(
-            "image values are ADU/DN but no positive EGAIN or GAIN is present"
-        )
-
-    is_integrated = unit_kind in {"adu", "electron"}
-    background_rate = (
-        background_per_pixel / exposure_seconds
-        if is_integrated
-        else background_per_pixel
-    )
-    electrons_per_image_unit = gain if gain is not None else 1.0
-    sky_variance_rate = (
-        aperture_area
-        * background_rate
-        / (electrons_per_image_unit * exposure_seconds)
-    )
-    sky_noise_per_second = float(np.sqrt(sky_variance_rate))
-    magnitude = float(
-        zero_point
-        - 2.5 * np.log10(snr_threshold * sky_noise_per_second)
-    )
-    data_unit = _image_unit_label(unit_kind)
-    background_unit = (
-        f"{data_unit}/s/pixel" if not is_integrated else f"{data_unit}/pixel"
-    )
-    return LimitingMagnitudeResult(
-        magnitude,
-        background_per_pixel,
-        background_unit,
-        sky_noise_per_second,
-        f"{data_unit}/s",
-        aperture_area,
-        gain,
-    )
-
-
 def calculate_native_limiting_magnitude(
     image_info: ImageInfo,
     measurements: ImageMeasurements,
@@ -399,11 +308,6 @@ def _image_unit_label(unit_kind: ImageUnitKind) -> str:
 def _unavailable(reason: str) -> ZeroPointResult:
     """Return a clear reason for the caller to include in its status message."""
     return ZeroPointResult(None, "unavailable", unavailable_reason=reason)
-
-
-def _limiting_magnitude_unavailable(reason: str) -> LimitingMagnitudeResult:
-    """Return a limiting-magnitude result with an explicit fallback reason."""
-    return LimitingMagnitudeResult(None, unavailable_reason=reason)
 
 
 def is_v_filter(filter_name: str | None) -> bool:

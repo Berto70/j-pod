@@ -47,9 +47,7 @@ from .config import (
 )
 from .photometric_calibration import (
     calculate_native_limiting_magnitude,
-    calculate_limiting_magnitude,
     determine_zero_point,
-    is_v_filter,
 )
 from .image_analysis import measure_image
 from .ephemeris_dataset import load_ephemeris_dataset
@@ -150,7 +148,8 @@ def pipeline(
             "profiles. Continuing without trailing-loss correction."
         )
     # 3.2 Limiting magnitude: the header MAGLIM (image filter) if present; otherwise a
-    #     native-filter pixel-noise limit, a V-band estimate, or --vlim.
+    #     native-filter pixel-noise limit (every filter of V_MINUS_FILTER, V included),
+    #     or --vlim.
     m_lim = info.header_lim_mag
     m_lim_source = "header" if m_lim is not None else None
     m_lim_aperture = info.header_lim_mag_aperture if m_lim is not None else None
@@ -175,44 +174,7 @@ def pipeline(
                     f"({zero_point.source})",
                     flush=True,
                 )
-            if is_v_filter(info.filter_name):
-                limiting_magnitude = calculate_limiting_magnitude(
-                    info,
-                    measurements,
-                    zero_point.value,
-                    args.snr,
-                )
-                if limiting_magnitude.value is not None:
-                    v_lim = limiting_magnitude.value
-                    gain_note = (
-                        f", gain {limiting_magnitude.gain_e_per_adu:.3g} "
-                        f"electrons/ADU or DN"
-                        if limiting_magnitude.gain_e_per_adu is not None
-                        else ""
-                    )
-                    print(
-                        f"Median sky background: "
-                        f"{limiting_magnitude.background_per_pixel:.3f} "
-                        f"{limiting_magnitude.background_unit}; sky noise in the "
-                        f"3-arcsec-diameter aperture: "
-                        f"{limiting_magnitude.sky_noise_per_second:.3f} "
-                        f"{limiting_magnitude.rate_unit}"
-                        f"{gain_note}.",
-                        flush=True,
-                    )
-                    print(
-                        f"Calculated V_lim: {v_lim:.2f} "
-                        f"(SNR threshold {args.snr:g}); using this value.",
-                        flush=True,
-                    )
-                else:
-                    print(
-                        f"Automatic V_lim unavailable: "
-                        f"{limiting_magnitude.unavailable_reason}. "
-                        f"Continuing with --vlim={v_lim:.2f}.",
-                        flush=True,
-                    )
-            elif info.filter_name in V_MINUS_FILTER:
+            if info.filter_name in V_MINUS_FILTER:
                 # 5 sigma in a 2xFWHM aperture (header FWHM), like dept2fwhm, so
                 # that MAGLIM_CALIBRATION applies (config.NATIVE_LIMIT_SNR).
                 limiting_magnitude = calculate_native_limiting_magnitude(
@@ -469,6 +431,9 @@ def run_parallel(fits_files, args, output_dir, workdir):
 
 def main():
     args = create_parser().parse_args()
+    if args.snr is not None:
+        print("Warning: --snr is deprecated and ignored; the automatic limit is always "
+              f"{NATIVE_LIMIT_SNR:g} sigma in a 2xFWHM-diameter aperture.", flush=True)
 
     workdir = args.workdir.resolve() if args.workdir else Path.cwd()
     if args.workers < 1:

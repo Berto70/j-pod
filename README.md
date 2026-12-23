@@ -402,7 +402,7 @@ command exits with status 1, and `j-pod` refuses the dataset unless
 | `-e`, `--ephemerides` | (required) | Ephemeris dataset from `j-pod-propagate` |
 | `--allow-incomplete-ephemerides` | off | Accept a dataset in which some objects failed to propagate |
 | `--vlim` | 21.5 | Fallback limiting magnitude (V) used when no header `MAGLIM` or automatic estimate is available |
-| `--snr` | 5 | SNR threshold of the automatic sky-noise limiting magnitude |
+| `--snr` | – | Deprecated and ignored: the automatic limit is always 5σ in a 2×FWHM-diameter aperture |
 | `--sigmav` | 0.5 | Standard deviation (mag) of the predicted asteroid magnitude, the same for every pair; or `model` to compute it per pair from the H error, the G error at the pair's phase angle, the lightcurve amplitude and (with `MAGLIM`) the colour spread (`SIGMA_H_MAG`, `SIGMA_G`, `LIGHTCURVE_AMPLITUDE_MAG`, `LIGHTCURVE_PHASE_SLOPE_PER_DEG`, `SIGMA_V_MINUS_FILTER` in `jpod/config.py`). The value used is written in the `sigma_V` column |
 | `--pmin` | 0.05 | `P_det` threshold that defines the `detectable` flag |
 | `--magnify` | 1.0 | Scale factor for the uncertainty ellipses drawn in the plots |
@@ -444,9 +444,8 @@ The limiting magnitude used for `P_mag` is selected in this order:
    without `MAGLIMAP` (written by an older version of the script: the 3″
    depth, which drifts by ~1 mag with seeing) stops the image, or is skipped
    with `--header-only`;
-2. for images identified as V band, the existing sky-Poisson estimate in a
-   3″-diameter aperture, using a header or V50-derived zero point;
-3. for a non-V filter listed in `V_MINUS_FILTER` (currently rSDSS), a limit
+2. for a filter listed in `V_MINUS_FILTER` (currently rSDSS and V; V has zero
+   colour and, for V images, the zero point may also come from V50), a limit
    calculated like `dept2fwhm`: 5σ of the measured pixel noise in a
    2×FWHM-diameter aperture, with the header FWHM and a header zero point. It
    gets the same completeness calibration as a `MAGLIM` with `MAGLIMAP = 2FWHM`
@@ -456,7 +455,7 @@ The limiting magnitude used for `P_mag` is selected in this order:
    unavailable: the FWHM measured from stars is biased high in good seeing.
    The zero point must use the same pixel-value convention as the image. The
    `sigma_sky * sqrt(N_pix)` estimate assumes independent pixel noise;
-4. the `--vlim` value if no applicable automatic estimate is available.
+3. the `--vlim` value if no applicable automatic estimate is available.
 
 The pixel-noise estimate is not available with `--header-only`, which does not
 measure image pixels. For a resampled/coadded image, correlated pixel noise can

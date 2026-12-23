@@ -19,6 +19,22 @@ ImageUnitKind = Literal[
 ]
 
 
+_V_FILTER_NAMES = {"V", "JOHNSON V", "JOHNSON-V", "BESSELL V", "V BAND"}
+
+
+def canonical_filter_name(filter_name: str | None) -> str | None:
+    """Return "V" for the common spellings of the Johnson V band, else the name as is.
+
+    The colour tables in config (V_MINUS_FILTER, SIGMA_V_MINUS_FILTER) are keyed by
+    the header FILTER; V-band images then share one key whatever the spelling.
+    """
+    if filter_name is None:
+        return None
+    if filter_name.strip().upper().replace("_", " ") in _V_FILTER_NAMES:
+        return "V"
+    return filter_name
+
+
 @dataclass(frozen=True)
 class HeaderProfile:
     """Known header-card conventions for a family of image products."""
@@ -181,6 +197,7 @@ def resolve_header_metadata(
     filter_name = header.get("FILTER")
     if filter_name is not None:
         filter_name = str(filter_name).strip() or None
+        filter_name = canonical_filter_name(filter_name)
 
     return HeaderMetadata(
         profile.name,
