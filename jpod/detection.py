@@ -174,7 +174,7 @@ def _plain(column):
 
 
 def add_detection_probability(
-    table, info, v_lim, m_lim, sigma_v, m_lim_source="header", m_lim_aperture=None
+    table, info, v_lim, m_lim, sigma_v, w=0.7, m_lim_source="header", m_lim_aperture=None
 ):
     """Add the columns sigma_V, P_pos, P_mag and P_det.
 
@@ -182,6 +182,9 @@ def add_detection_probability(
     for every pair, or "model" for predicted_magnitude_sigma() per pair (needs
     the G and phase_angle columns; adds the colour spread SIGMA_V_MINUS_FILTER
     when comparing with a native-filter limit).
+
+    w is the weight assigned to P_mag: the detection model is 
+    P_det = P_pos^{1/w} * P_mag^{1/(1-w)}.
 
     The table needs x_pix, y_pix and x_pix_end, y_pix_end (positions at the
     start and end of the exposure, from filter_in_image), the 3-sigma ellipse
@@ -275,7 +278,7 @@ def add_detection_probability(
     table["sigma_V"].info.format = ".3g"
     table["P_pos"] = p_pos
     table["P_mag"] = p_mag
-    table["P_det"] = p_pos * p_mag
+    table["P_det"] = p_pos**(1/w) * p_mag**(1/(1-w))
     for name in ("P_pos", "P_mag", "P_det"):
         table[name].info.format = ".3g"
     return table

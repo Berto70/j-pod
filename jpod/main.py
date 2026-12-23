@@ -41,6 +41,7 @@ from .config import (
     TRAILING_LOSS_A,
     TRAILING_LOSS_B,
     V_MINUS_FILTER,
+    WEIGHT,
     ZOOM_HALF_SIZE,
     ZOOM_OBJECTS,
     resolve_v50_catalog_dir,
@@ -235,7 +236,7 @@ def pipeline(
 
     # 5. Combine positional and magnitude probabilities into the final score.
     add_detection_probability(
-        table, info, v_lim, m_lim, args.sigmav, m_lim_source or "header", m_lim_aperture
+        table, info, v_lim, m_lim, args.sigmav, WEIGHT, m_lim_source or "header", m_lim_aperture
     )
     add_image_conditions(table, info, fwhm_pixels, m_lim, m_lim_source,
                          m_lim_aperture, v_lim)

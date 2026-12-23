@@ -255,6 +255,11 @@ SIGMA_V_MINUS_FILTER = {
 TRAILING_LOSS_A = 0.42
 TRAILING_LOSS_B = 0.0
 
+# The new detection model is P_det = P_pos^(1/w) * P_mag^(1/(1-w)). 
+# The weight was calibrated on high P_det objects, for which the actual P_det was too high.
+# The optimal value is around 0.7
+WEIGHT = 0.7
+
 
 def resolve_v50_catalog_dir(workdir: Path) -> Path:
     """Find the local catalog beside the checkout or in the selected workdir."""
