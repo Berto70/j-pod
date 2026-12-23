@@ -30,7 +30,7 @@ from ..image_geometry import load_image
 
 RESULT_SUFFIX = "_results.csv"
 WEIGHTS_FOR_CSV = tuple(np.round(np.arange(0.1, 1.0, 0.1), 1))
-GAMMAS_FOR_CSV = tuple(np.arange(1.0, 3.01, 0.5))
+GAMMAS_FOR_CSV = tuple(np.arange(1.0, 5.01, 0.5))
 INVERSE_MODEL = "inverse-weight"
 MAG_POWER_MODEL = "mag-power"
 
@@ -49,9 +49,9 @@ def weighted_detection_probability(p_pos, p_mag, w):
 
 
 def mag_power_detection_probability(p_pos, p_mag, gamma):
-    """Return P_pos * P_mag**gamma for gamma in [1, 3]."""
-    if not np.isfinite(gamma) or not 1.0 <= gamma <= 3.0:
-        raise ValueError(f"gamma must be in [1, 3], got {gamma}")
+    """Return P_pos * P_mag**gamma for gamma in [1, 5]."""
+    if not np.isfinite(gamma) or not 1.0 <= gamma <= 5.0:
+        raise ValueError(f"gamma must be in [1, 5], got {gamma}")
     p_pos = np.asarray(p_pos, dtype=float)
     p_mag = np.asarray(p_mag, dtype=float)
     if np.any(~np.isfinite(p_pos)) or np.any(~np.isfinite(p_mag)):
@@ -84,6 +84,69 @@ def add_model_probability_columns(table, model):
     return result
 
 
+def append_supplemental_objects(table, csv_path, names):
+    """Append the highest-P_det row for each new object in a supplemental CSV."""
+    supplemental = pd.read_csv(csv_path, dtype={"Name": str, "name": str})
+    if "Name" not in supplemental:
+        if "name" not in supplemental:
+            raise KeyError(f"{csv_path}: expected a 'Name' or 'name' column")
+        supplemental["Name"] = supplemental["name"]
+    elif "name" in supplemental:
+        supplemental["Name"] = supplemental["Name"].fillna(supplemental["name"])
+
+    required = {"Name", "P_pos", "P_mag", "P_det"}
+    missing = required - set(supplemental.columns)
+    if missing:
+        raise KeyError(f"{csv_path}: missing required columns {sorted(missing)}")
+    for column in ("P_pos", "P_mag", "P_det"):
+        supplemental[column] = pd.to_numeric(supplemental[column], errors="coerce")
+    valid = (
+        supplemental["Name"].notna()
+        & supplemental[["P_pos", "P_mag", "P_det"]].notna().all(axis=1)
+        & np.isfinite(supplemental[["P_pos", "P_mag", "P_det"]]).all(axis=1)
+        & supplemental["P_pos"].between(0.0, 1.0)
+        & supplemental["P_mag"].between(0.0, 1.0)
+        & supplemental["P_det"].between(0.0, 1.0)
+    )
+    supplemental = supplemental.loc[valid].copy()
+    supplemental = supplemental.loc[supplemental["Name"].isin(names)]
+    existing_names = set(table["Name"].astype(str))
+    supplemental = (
+        supplemental.loc[~supplemental["Name"].isin(existing_names)]
+        .sort_values(["P_det", "Name"], ascending=[False, True])
+        .drop_duplicates("Name")
+    )
+    if supplemental.empty:
+        return table
+
+    rows = []
+    next_rank = (
+        int(pd.to_numeric(table["selection_rank"], errors="coerce").max()) + 1
+        if "selection_rank" in table and table["selection_rank"].notna().any()
+        else len(table) + 1
+    )
+    for offset, (_, source_row) in enumerate(supplemental.iterrows()):
+        row = {column: np.nan for column in table.columns}
+        row.update(
+            {
+                "Name": source_row["Name"],
+                "P_pos": source_row["P_pos"],
+                "P_mag": source_row["P_mag"],
+                "P_det": source_row["P_det"],
+                "selection_rank": next_rank + offset,
+                "image": (
+                    Path(str(source_row["filename"])).stem
+                    if "filename" in source_row and pd.notna(source_row["filename"])
+                    else ""
+                ),
+                "supplemental_source": str(Path(csv_path).resolve()),
+            }
+        )
+        rows.append(row)
+    result = pd.concat([table, pd.DataFrame(rows)], ignore_index=True)
+    return result
+
+
 def _read_candidates(
     tables_dir,
     min_pdet,
@@ -91,12 +154,14 @@ def _read_candidates(
     available_image_stems=None,
     model=INVERSE_MODEL,
     min_p_pos=0.8,
+    names=None,
 ):
     files = sorted(Path(tables_dir).glob(f"*{RESULT_SUFFIX}"))
     if not files:
         raise FileNotFoundError(f"No *{RESULT_SUFFIX} files in {tables_dir}")
 
     frames = []
+    requested_names = list(dict.fromkeys(names or []))
     required = {"Name", "P_pos", "P_mag", "P_det"}
     for path in files:
         table = pd.read_csv(path, dtype={"Name": str})
@@ -113,6 +178,8 @@ def _read_candidates(
             & table["P_mag"].between(0.0, 1.0)
             & table["P_det"].between(min_pdet, 1.0)
         )
+        if requested_names:
+            valid &= table["Name"].isin(requested_names)
         if model == MAG_POWER_MODEL:
             valid &= table["P_pos"] >= min_p_pos
         image_stem = path.name[: -len(RESULT_SUFFIX)]
@@ -135,6 +202,28 @@ def _read_candidates(
         .drop_duplicates("Name")
         .reset_index(drop=True)
     )
+    if requested_names:
+        found_names = set(candidates["Name"])
+        missing_names = [name for name in requested_names if name not in found_names]
+        if missing_names:
+            print(
+                "Warning: requested objects have no result row meeting the selection "
+                f"criteria: {', '.join(missing_names)}."
+            )
+        if not found_names:
+            raise ValueError("None of the requested objects meet the selection criteria")
+        candidates["_request_order"] = candidates["Name"].map(
+            {name: index for index, name in enumerate(requested_names)}
+        )
+        result = (
+            candidates.sort_values("_request_order")
+            .drop(columns="_request_order")
+            .reset_index(drop=True)
+        )
+        result.insert(0, "selection_rank", np.arange(1, len(result) + 1))
+        result.insert(1, "image", result["_image_stem"])
+        return result
+
     if len(candidates) < count:
         raise ValueError(
             f"Only {len(candidates)} distinct objects meet the selection criteria; "
@@ -168,13 +257,13 @@ def _save_curve_plot(selected, output_path, model):
         parameter_label = "w (weight of P_mag)"
         formula = r"$P_{pos}^{1/w} P_{mag}^{1/(1-w)}$"
     elif model == MAG_POWER_MODEL:
-        parameters = np.linspace(1.0, 3.0, 101)
+        parameters = np.linspace(1.0, 5.0, 101)
         parameter_label = r"$\gamma$"
         formula = r"$P_{pos} P_{mag}^{\gamma}$"
     else:
         raise ValueError(f"Unknown model: {model}")
 
-    fig, ax = plt.subplots(figsize=(11, 7))
+    fig, ax = plt.subplots(figsize=(11, 8))
     colors = plt.get_cmap("turbo")(np.linspace(0.03, 0.97, len(selected)))
     for color, row in zip(colors, selected.itertuples(index=False)):
         if model == INVERSE_MODEL:
@@ -204,13 +293,20 @@ def _save_curve_plot(selected, output_path, model):
 
     ax.set_yscale("log")
     ax.set_xlim(parameters[0], parameters[-1])
-    ax.set_ylim(1e-12, 1.05)
+    ax.set_ylim(1e-2, 1.0)
     ax.set_xlabel(parameter_label)
     ax.set_ylabel(formula)
     ax.set_title(f"{model} P_det; dotted lines = actual P_det")
     ax.grid(True, which="both", alpha=0.25)
-    ax.legend(fontsize=8, loc="best")
-    fig.tight_layout()
+    handles, labels = ax.get_legend_handles_labels()
+    fig.legend(
+        handles,
+        labels,
+        fontsize=8,
+        loc="center left",
+        bbox_to_anchor=(0.79, 0.5),
+    )
+    fig.tight_layout(rect=(0.0, 0.0, 0.78, 1.0))
     fig.savefig(output_path, dpi=180)
     plt.close(fig)
 
@@ -289,11 +385,26 @@ def main(argv=None):
         help="Regenerate only the curve figure from selected_objects.csv in --out",
     )
     parser.add_argument(
+        "--supplemental-csv",
+        type=Path,
+        help="Append new objects from a CSV with Name/name, P_pos, P_mag and P_det (plot-only)",
+    )
+    parser.add_argument(
+        "--supplemental-names",
+        nargs="+",
+        help="Object names to read from --supplemental-csv",
+    )
+    parser.add_argument(
         "--update-weights-only",
         action="store_true",
         help="Add weighted P_det columns to the existing selected_objects.csv in --out",
     )
     parser.add_argument("--count", type=int, default=10, help="Number of distinct objects to select")
+    parser.add_argument(
+        "--names",
+        nargs="+",
+        help="Evaluate these object designations instead of selecting a diverse sample",
+    )
     parser.add_argument(
         "--min-pdet",
         type=float,
@@ -321,6 +432,12 @@ def main(argv=None):
         parser.error("--min-ppos must be in [0, 1]")
     if args.plot_only and args.update_weights_only:
         parser.error("--plot-only and --update-weights-only cannot be combined")
+    if args.supplemental_csv is not None and not args.plot_only:
+        parser.error("--supplemental-csv requires --plot-only")
+    if args.supplemental_csv is not None and not args.supplemental_names:
+        parser.error("--supplemental-csv requires --supplemental-names")
+    if args.supplemental_names and args.supplemental_csv is None:
+        parser.error("--supplemental-names requires --supplemental-csv")
     if (args.plot_only or args.update_weights_only) and args.images is not None:
         parser.error("--plot-only/--update-weights-only cannot be combined with --images")
 
@@ -338,6 +455,12 @@ def main(argv=None):
             raise KeyError(f"{manifest_path}: missing required columns {sorted(missing)}")
         for column in ("P_pos", "P_mag", "P_det"):
             selected[column] = pd.to_numeric(selected[column], errors="raise")
+        if args.supplemental_csv is not None:
+            selected = append_supplemental_objects(
+                selected, args.supplemental_csv, args.supplemental_names
+            )
+            selected = add_model_probability_columns(selected, args.model)
+            selected.to_csv(manifest_path, index=False)
         _save_curve_plot(selected, args.out / "pdet_weighting_curves.png", args.model)
         print(f"Saved curves to {(args.out / 'pdet_weighting_curves.png').resolve()}")
         return
@@ -380,6 +503,7 @@ def main(argv=None):
         available_image_stems=available_image_stems,
         model=args.model,
         min_p_pos=args.min_ppos,
+        names=args.names,
     )
     _save_curve_plot(selected, args.out / "pdet_weighting_curves.png", args.model)
     manifest = selected.drop(
