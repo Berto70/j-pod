@@ -142,8 +142,19 @@ SLOW_OBJECT_S = 60.0
 # into V - r with Lupton (2005), V - r = 0.4216 (g - r) - 0.0038, split by the
 # catalogue's albedo: pV < 0.1 (C-like) 0.19, pV > 0.15 (S-like) 0.265,
 # 0.10-0.15 0.21 (used for "other"); about 4,000 main-belt rows, 14 Dec 2026.
+# gSDSS, iSDSS: same catalogue, albedo split and Lupton (2005) V, from g, r and i
+# of the same night (25 Dec 2026):
+#   V - g = -0.5784 (g - r) - 0.0038,   V - i = (V - r) + (r - i).
+# Values are medians of the J-VAR rows with g, r and i errors <= 0.05 mag (214 C,
+# 288 S, 51 other). Statistical errors: V - g 0.003-0.004 (other 0.011), V - i
+# 0.009 C, 0.004 S, 0.023 other; the J-PLUS rows agree within 0.005 for C and S.
+# V - g < 0: an asteroid is fainter in g than in V. Synthetic LSST colours of
+# Veres & Chesley (2017, arXiv:1706.09398, Table 4): V - g -0.302 C, -0.395 S;
+# V - i 0.291 C, 0.455 S. Main-belt colours, no phase reddening.
 V_MINUS_FILTER = {
+    "gSDSS": {"S": -0.37, "C": -0.27, "other": -0.30},
     "rSDSS": {"S": 0.265, "C": 0.19, "other": 0.21},
+    "iSDSS": {"S": 0.445, "C": 0.30, "other": 0.34},
     # V-band images go through the same native-filter limit as the other filters;
     # V - V = 0 for every complex. MAGLIM_CALIBRATION["2FWHM"] (m50 offset and
     # width) was calibrated on rSDSS (J-VAR) and is NOT validated for V.
@@ -182,8 +193,9 @@ TAXON_FRACTIONS = {"S": 0.66, "C": 0.23, "other": 0.11}
 #   +0.18 equals the point-source (matched-filter) 5-sigma depth of a Gaussian
 #   PSF, dept2fwhm + 0.18.
 # - The width does not change with a constant noise factor: 0.18 mag.
-# Still to be confirmed with injections in J-VAR frames. A MAGLIM whose aperture
-# is not listed here stops the image with an error (with --header-only it is
+# Still to be confirmed with injections in J-VAR frames. gSDSS and iSDSS use the
+# same offset and width, which were NOT measured in those filters. A MAGLIM
+# whose aperture is not listed here stops the image with an error (with --header-only it is
 # skipped and listed). Not used for V-band limits (--vlim or the V50 calibration).
 MAGLIM_CALIBRATION = {
     "2FWHM": {"m50_offset_mag": 0.18, "width_mag": 0.18},
@@ -238,14 +250,18 @@ LOGISTIC_TO_PROBIT = 1.702
 # - SIGMA_V_MINUS_FILTER: spread of the V - m colour WITHIN one taxonomic
 #   complex (the spread between complexes is in the V_MINUS_FILTER mixture).
 #   rSDSS: 0.023 (C-like) and 0.027 (S-like) in Morate's g - r, which also holds
-#   measurement noise, so an upper limit. Only used when P_mag compares with a
-#   header MAGLIM.
+#   measurement noise, so an upper limit. gSDSS: the same g - r spread through
+#   V - g (0.025 * 0.5784 / 0.4216). iSDSS: 0.045 (C-like) and 0.041 (S-like),
+#   J-VAR rows as in V_MINUS_FILTER, measurement errors subtracted. Only used
+#   when P_mag compares with a native-filter limit.
 SIGMA_H_MAG = 0.17
 SIGMA_G = 0.05
 LIGHTCURVE_AMPLITUDE_MAG = 0.25
 LIGHTCURVE_PHASE_SLOPE_PER_DEG = 0.03
 SIGMA_V_MINUS_FILTER = {
+    "gSDSS": 0.035,
     "rSDSS": 0.025,
+    "iSDSS": 0.045,
     "V": 0.0,   # no colour conversion in V
 }
 

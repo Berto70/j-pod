@@ -42,6 +42,25 @@ def test_config_values():
     assert 0.23 < mean < 0.25  # observed-fraction mean V - r ~ 0.24
 
 
+def test_gri_colours_are_consistent():
+    # V - g and V - r come from the same g - r (Lupton 2005): V - g = V - r - (g - r)
+    for k in config.TAXON_FRACTIONS:
+        g_minus_r = (config.V_MINUS_FILTER["rSDSS"][k] + 0.0038) / 0.4216
+        assert config.V_MINUS_FILTER["gSDSS"][k] == pytest.approx(-0.5784 * g_minus_r - 0.0038, abs=0.01)
+    for name in ("gSDSS", "rSDSS", "iSDSS"):
+        filter_colours(name, config.V_MINUS_FILTER, config.TAXON_FRACTIONS)
+        assert config.SIGMA_V_MINUS_FILTER[name] > 0
+
+
+def test_same_limit_goes_deepest_in_i_and_shallowest_in_g():
+    # asteroids are redder than V - m = 0: at equal depth, i > r > g in P_mag
+    # (V = 18 left out: P_mag = 1 in every filter)
+    p = {name: mixture_magnitude_probability(
+            V[1:-1], M_LIM, SIGMA[1:-1], *filter_colours(name, config.V_MINUS_FILTER, config.TAXON_FRACTIONS))
+         for name in ("gSDSS", "rSDSS", "iSDSS")}
+    assert np.all(p["iSDSS"] > p["rSDSS"]) and np.all(p["rSDSS"] > p["gSDSS"])
+
+
 @pytest.mark.parametrize("colours,fractions,match", [
     ({"rSDSS": {"S": 0.26}}, {"S": 0.6, "C": 0.4}, "must be the same"),
     ({"rSDSS": {"S": 0.26, "C": 0.19}}, {"S": 0.6, "C": 0.3}, "sum to 1"),

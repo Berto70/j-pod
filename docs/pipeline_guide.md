@@ -320,7 +320,8 @@ automatic estimator by filter:
   sky-Poisson calculation. That calculation uses the background level, gain
   where applicable, exposure time and a 3″ aperture; it expects a rate-based
   zero point.
-- For a non-V filter listed in `V_MINUS_FILTER` (currently rSDSS), it calls
+- For a non-V filter listed in `V_MINUS_FILTER` (currently gSDSS, rSDSS and
+  iSDSS), it calls
   `calculate_native_limiting_magnitude()`. This uses the robust per-pixel noise
   already measured by `measure_image()` and a 2×FWHM-diameter aperture, the
   aperture of the header `MAGLIM` (`dept2fwhm`):
@@ -607,7 +608,8 @@ their detection loss for a PSF-like filter. It gives
   limit is the automatic \(V_{\rm lim}\) or `--vlim` (Section 1.5). With
   `MAGLIM`, the limit is `MAGLIM` and the predicted magnitude is first shifted
   by the colour of the image's filter, `V_MINUS_FILTER[FILTER]` in
-  `jpod/config.py` (rSDSS: V − r = 0.23 mag, Hoffmann et al. 2024). An image
+  `jpod/config.py` (gSDSS, rSDSS, iSDSS; one value per taxonomic complex, and
+  `P_mag` is the average weighted by `TAXON_FRACTIONS`). An image
   whose filter is not listed there stops with an error, rather than being
   compared with the wrong colour.
 - `P_det`: the product of those two probabilities.

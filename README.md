@@ -425,7 +425,8 @@ The limiting magnitude used for `P_mag` is selected in this order:
    after the colour offset of the image's filter. The spectral type is
    unknown, so `P_mag` is averaged over the taxonomic complexes:
    P_mag = Σ_k f_k · P_mag(m = V − c_k), with the colours c_k in
-   `V_MINUS_FILTER` (rSDSS: S 0.265, C 0.19, other 0.21 mag) and the fractions
+   `V_MINUS_FILTER` (S, C, other: gSDSS −0.37, −0.27, −0.30; rSDSS 0.265, 0.19,
+   0.21; iSDSS 0.445, 0.30, 0.34 mag) and the fractions
    f_k of known NEOs in `TAXON_FRACTIONS` (S 0.66, C 0.23, other 0.11); with `--header-only`
    the image pixels are then not measured at all (images whose header lacks
    the FWHM, `MAGLIM` or a zero point are skipped and listed);
@@ -439,12 +440,13 @@ The limiting magnitude used for `P_mag` is selected in this order:
    CEFCA's injection completeness (M50S, KS) of J-PLUS DR4 rSDSS coadds
    (M50S − depth = −0.16), corrected by +0.34 mag because the coadd depths
    are too optimistic compared with their own frames (see the comments at
-   `MAGLIM_CALIBRATION`). Use `--sigmav model` for a per-pair σ_V calibrated on
+   `MAGLIM_CALIBRATION`). gSDSS and iSDSS use the same rSDSS values, which were
+   not measured in those filters. Use `--sigmav model` for a per-pair σ_V calibrated on
    Morate's detections (`SIGMA_H_MAG` 0.17, `SIGMA_G` 0.05). A `MAGLIM`
    without `MAGLIMAP` (written by an older version of the script: the 3″
    depth, which drifts by ~1 mag with seeing) stops the image, or is skipped
    with `--header-only`;
-2. for a filter listed in `V_MINUS_FILTER` (currently rSDSS and V; V has zero
+2. for a filter listed in `V_MINUS_FILTER` (currently gSDSS, rSDSS, iSDSS and V; V has zero
    colour and, for V images, the zero point may also come from V50), a limit
    calculated like `dept2fwhm`: 5σ of the measured pixel noise in a
    2×FWHM-diameter aperture, with the header FWHM and a header zero point. It
