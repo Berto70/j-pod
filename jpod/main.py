@@ -27,7 +27,7 @@ from .image_geometry import (
     compute_trail_length,
 )
 from .plotting import plot_field, plot_cutouts
-from .detection import add_detection_probability
+from .detection import add_detection_probability, maglim_calibration
 from .trailing_loss import add_trailing_loss
 from .output import save_table_csv
 from .parser import create_parser, resolve_path
@@ -243,13 +243,11 @@ def pipeline(
     survivors = np.asarray(table["P_det"], dtype=float) >= args.pmin
     table["detectable"] = survivors
     if m_lim_source == "header":
-        m50_offset = MAGLIM_CALIBRATION[info.header_lim_mag_aperture]["m50_offset_mag"]
-        width = MAGLIM_CALIBRATION[info.header_lim_mag_aperture]["width_mag"]
+        m50_offset, width = maglim_calibration(info.header_lim_mag_aperture, info.filter_name)
         limit_text = (f"MAGLIM = {m_lim:.2f} ({info.filter_name}, {info.header_lim_mag_aperture}), "
                       f"m50 = {m_lim + m50_offset:.2f}, width {width:.2f}")
     elif m_lim_source == "calculated":
-        m50_offset = MAGLIM_CALIBRATION[m_lim_aperture]["m50_offset_mag"]
-        width = MAGLIM_CALIBRATION[m_lim_aperture]["width_mag"]
+        m50_offset, width = maglim_calibration(m_lim_aperture, info.filter_name)
         limit_text = (
             f"calculated {info.filter_name} limit = {m_lim:.2f} "
             f"({m_lim_aperture}, SNR {NATIVE_LIMIT_SNR:g}), m50 = {m_lim + m50_offset:.2f}, "
@@ -300,7 +298,7 @@ def add_image_conditions(table, info, fwhm_pixels, m_lim, m_lim_source,
     - 'm_lim': the limiting magnitude as given (header MAGLIM or the calculated
       native-filter limit, in the image's filter; else the V-band limit);
     - 'm50': the corrected limit that P_mag compares with, m_lim plus the
-      MAGLIM_CALIBRATION offset of its aperture (the V-band limit is used as is);
+      MAGLIM_CALIBRATION offset of its aperture and filter (the V-band limit is used as is);
     - 'm_lim_source': "header", "calculated" (both in the image's filter) or
       "V" (V-band limit: --vlim, or the limit computed for a V image).
     """
@@ -309,7 +307,7 @@ def add_image_conditions(table, info, fwhm_pixels, m_lim, m_lim_source,
         aperture = (info.header_lim_mag_aperture if m_lim_source == "header"
                     else m_lim_aperture)
         limit = float(m_lim)
-        m50 = limit + MAGLIM_CALIBRATION[aperture]["m50_offset_mag"]
+        m50 = limit + maglim_calibration(aperture, info.filter_name)[0]
         source = m_lim_source
     else:
         limit = m50 = float(v_lim) if v_lim is not None else np.nan

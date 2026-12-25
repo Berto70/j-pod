@@ -44,7 +44,7 @@ def get_p_mag(
         "rSDSS", V_MINUS_FILTER, TAXON_FRACTIONS
     )
     if limit_mode == "header":
-        m50_offset, width = maglim_calibration("2FWHM")
+        m50_offset, width = maglim_calibration("2FWHM", "rSDSS")
         total_sigma = np.hypot(LOGISTIC_TO_PROBIT * width, sigma_v)
         return float(
             mixture_magnitude_probability(

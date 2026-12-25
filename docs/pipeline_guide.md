@@ -347,8 +347,8 @@ coadds, correlated noise can make it underestimate the aperture noise.
 
 The native-filter result is compared with the predicted V after the configured
 filter-colour mixture is applied, with the completeness calibration of a
-`MAGLIM` with `MAGLIMAP = 2FWHM`: \(m_{50}=m_{\rm lim}+0.18\), width 0.18
-(`MAGLIM_CALIBRATION["2FWHM"]`). On 60 J-VAR rSDSS frames that have `MAGLIM`
+`MAGLIM` with `MAGLIMAP = 2FWHM`: \(m_{50}=m_{\rm lim}+0.18\) (gSDSS +0.23,
+iSDSS +0.12), width 0.18 (`MAGLIM_CALIBRATION["2FWHM"]`). On 60 J-VAR rSDSS frames that have `MAGLIM`
 (FWHM 0.81–4.04″), the calculated limit minus `MAGLIM` is −0.038 mag (robust
 σ 0.008), with a slope of −0.003 mag/arcsec against FWHM
 (`validation/check_native_limit.py`). The 3″ aperture used before drifted by

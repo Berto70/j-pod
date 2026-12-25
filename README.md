@@ -440,8 +440,8 @@ The limiting magnitude used for `P_mag` is selected in this order:
    CEFCA's injection completeness (M50S, KS) of J-PLUS DR4 rSDSS coadds
    (M50S − depth = −0.16), corrected by +0.34 mag because the coadd depths
    are too optimistic compared with their own frames (see the comments at
-   `MAGLIM_CALIBRATION`). gSDSS and iSDSS use the same rSDSS values, which were
-   not measured in those filters. Use `--sigmav model` for a per-pair σ_V calibrated on
+   `MAGLIM_CALIBRATION`). gSDSS uses +0.23 and iSDSS +0.12: their own
+   M50S − depth (−0.13, −0.22), corrected by +0.36 and +0.34 mag. Use `--sigmav model` for a per-pair σ_V calibrated on
    Morate's detections (`SIGMA_H_MAG` 0.17, `SIGMA_G` 0.05). A `MAGLIM`
    without `MAGLIMAP` (written by an older version of the script: the 3″
    depth, which drifts by ~1 mag with seeing) stops the image, or is skipped

@@ -193,12 +193,22 @@ TAXON_FRACTIONS = {"S": 0.66, "C": 0.23, "other": 0.11}
 #   +0.18 equals the point-source (matched-filter) 5-sigma depth of a Gaussian
 #   PSF, dept2fwhm + 0.18.
 # - The width does not change with a constant noise factor: 0.18 mag.
-# Still to be confirmed with injections in J-VAR frames. gSDSS and iSDSS use the
-# same offset and width, which were NOT measured in those filters. A MAGLIM
-# whose aperture is not listed here stops the image with an error (with --header-only it is
+# - gSDSS and iSDSS: the same query on the 2,563 coadds of each filter (25 Dec
+#   2026) gives M50S - DEPTH2FWHM5S = -0.13 (g) and -0.22 (i), robust sigma 0.07,
+#   within 0.02 mag of the median in every seeing bin up to 2.4"; 1/KS = 0.189
+#   and 0.181, so the width stays 0.18. The coadd-minus-frames step above, repeated
+#   for 40 random tiles per filter with frame depths rebuilt from the CEFCA archive
+#   (25 Dec 2026), gives +0.359 (g), +0.339 (r) and +0.337 (i), robust sigma 0.007:
+#   offsets +0.23 (g) and +0.12 (i). At equal seeing, M50S - DEPTH3ARC5S in i is
+#   only ~0.03 mag below r (not 0.06), so the i offset is uncertain by ~0.03 mag.
+# m50_offset_mag is the rSDSS value, used for every filter that is not in
+# m50_offset_by_filter_mag (V included, where it is not validated).
+# Still to be confirmed with injections in J-VAR frames. A MAGLIM whose aperture
+# is not listed here stops the image with an error (with --header-only it is
 # skipped and listed). Not used for V-band limits (--vlim or the V50 calibration).
 MAGLIM_CALIBRATION = {
-    "2FWHM": {"m50_offset_mag": 0.18, "width_mag": 0.18},
+    "2FWHM": {"m50_offset_mag": 0.18, "width_mag": 0.18,
+              "m50_offset_by_filter_mag": {"gSDSS": 0.23, "iSDSS": 0.12}},
 }
 # Images without MAGLIM, in a filter of V_MINUS_FILTER, in full runs (not
 # --header-only): photometric_calibration.calculate_native_limiting_magnitude

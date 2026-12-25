@@ -4,7 +4,12 @@ import pytest
 from scipy.stats import norm
 
 from jpod import config
-from jpod.detection import filter_colours, magnitude_probability, mixture_magnitude_probability
+from jpod.detection import (
+    filter_colours,
+    maglim_calibration,
+    magnitude_probability,
+    mixture_magnitude_probability,
+)
 
 V = np.array([18.0, 20.5, 21.0, 21.6, 23.0, np.nan])
 M_LIM = 21.2
@@ -59,6 +64,16 @@ def test_same_limit_goes_deepest_in_i_and_shallowest_in_g():
             V[1:-1], M_LIM, SIGMA[1:-1], *filter_colours(name, config.V_MINUS_FILTER, config.TAXON_FRACTIONS))
          for name in ("gSDSS", "rSDSS", "iSDSS")}
     assert np.all(p["iSDSS"] > p["rSDSS"]) and np.all(p["rSDSS"] > p["gSDSS"])
+
+
+def test_m50_offset_per_filter():
+    # J-PLUS M50S - DEPTH2FWHM5S (25 Dec 2026) + 0.359 (g), 0.337 (i); other filters keep the rSDSS value
+    assert maglim_calibration("2FWHM", "gSDSS") == (0.23, 0.18)
+    assert maglim_calibration("2FWHM", "rSDSS") == (0.18, 0.18)
+    assert maglim_calibration("2FWHM", "iSDSS") == (0.12, 0.18)
+    assert maglim_calibration("2FWHM", "V") == (0.18, 0.18)
+    with pytest.raises(ValueError, match="no calibration"):
+        maglim_calibration("3ARC", "gSDSS")
 
 
 @pytest.mark.parametrize("colours,fractions,match", [

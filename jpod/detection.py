@@ -155,8 +155,9 @@ def predicted_magnitude_sigma(G, phase_angle_deg, sigma_h_mag, sigma_g,
     return sigma
 
 
-def maglim_calibration(aperture):
-    """(m50 offset, logistic width) in mag for a MAGLIM of this aperture (MAGLIMAP)."""
+def maglim_calibration(aperture, filter_name):
+    """(m50 offset, logistic width) in mag for a MAGLIM of this aperture (MAGLIMAP)
+    in this filter: its m50_offset_by_filter_mag, or m50_offset_mag if not listed."""
     if aperture not in MAGLIM_CALIBRATION:
         raise ValueError(
             f"MAGLIM aperture {aperture!r} has no calibration in MAGLIM_CALIBRATION "
@@ -164,7 +165,8 @@ def maglim_calibration(aperture):
             "MAGLIMAP was written by an older edit_jvar_header.py (the 3\" depth): rerun it."
         )
     calibration = MAGLIM_CALIBRATION[aperture]
-    return calibration["m50_offset_mag"], calibration["width_mag"]
+    offset = calibration["m50_offset_by_filter_mag"].get(filter_name, calibration["m50_offset_mag"])
+    return offset, calibration["width_mag"]
 
 
 def _plain(column):
@@ -262,7 +264,7 @@ def add_detection_probability(
                 f"unsupported native-filter limit source: {m_lim_source!r}"
             )
         # Apply the aperture-specific completeness calibration (m50, width).
-        m50_offset, width = maglim_calibration(aperture)
+        m50_offset, width = maglim_calibration(aperture, info.filter_name)
         total_sigma = np.hypot(LOGISTIC_TO_PROBIT * width, sigma)
         p_mag = mixture_magnitude_probability(
             magnitude_for_probability,
